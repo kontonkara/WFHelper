@@ -224,6 +224,9 @@ export function isProtonDebugstrActive(): boolean {
   return tail !== null && tail.isFresh(Date.now());
 }
 
+const TRUNCATED_RIVEN_DIALOG_RE =
+  /Dialog::CreateOkCancel\(description=(?:Вы уверены, что хотите изме|Создать выбранный мод Разлом|Are you sure you want to cycle |Cycle Riven into current selection\?)/;
+
 export function startProtonDebugstrMonitor(onLine: (line: string) => void): void {
   if (tail) return;
 
@@ -232,9 +235,10 @@ export function startProtonDebugstrMonitor(onLine: (line: string) => void): void
   tail = new ProtonLogTail(logPath, (raw) => {
     const parsed = parseWineDebugstr(raw);
     if (!parsed) return;
-    // Wine cuts long messages (trade dialog blobs) - the file poll delivers
-    // those complete later; only forward payloads seen in full.
-    if (parsed.truncated) return;
+    // Wine cuts long messages (trade dialog blobs and Cyrillic dialogs whose
+    // UTF-8 bytes escape as \xHH). Forward truncated riven dialogs because
+    // rivenStateMachine skips file-poll lines while the real-time stream runs.
+    if (parsed.truncated && !TRUNCATED_RIVEN_DIALOG_RE.test(parsed.text)) return;
     if (!gate.wants(parsed.text, Date.now())) return;
     onLine(parsed.text);
   });

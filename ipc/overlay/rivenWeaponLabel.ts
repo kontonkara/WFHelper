@@ -116,8 +116,18 @@ let _lastReadRows: StripRowLike[] = [];
 function findFitsInHeadingRow(rows: StripRowLike[]): StripRowLike | null {
   for (const row of rows) {
     if (!row.box) continue;
-    const compact = row.text.toLowerCase().replace(/[^a-z]/g, "");
-    if (compact.includes("tsin") || compact.includes("fitsi")) return row;
+    const compact = row.text
+      .toLowerCase()
+      .replace(/ё/g, "е")
+      .replace(/[^a-zа-я]/g, "");
+    if (
+      compact.includes("tsin") ||
+      compact.includes("fitsi") ||
+      compact.includes("подходит") ||
+      compact.includes("ходитк")
+    ) {
+      return row;
+    }
   }
   return null;
 }

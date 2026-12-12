@@ -12,7 +12,11 @@ export const RIVEN_PATTERNS = {
     /ThemedDetailedPurchaseDialog\.lua: PopulateInfo->\/Lotus\/StoreItems\/Upgrades\/Mods\/Randomized\//,
   cycleConfirmEn:
     /Dialog::CreateOkCancel\(description=Are you sure you want to cycle (.+?) for ([\d,. ]+)\?/,
+  cycleConfirmRu:
+    /Dialog::CreateOkCancel\(description=Вы уверены, что хотите изменить характеристики мода (.+?) за [^\d]*([\d,.\s\u00a0]+)\?/,
+  cycleConfirmRuTruncated: /Dialog::CreateOkCancel\(description=Вы уверены, что хотите изме/,
   choiceConfirmEn: /Dialog::CreateOkCancel\(description=Cycle Riven into current selection\?/,
+  choiceConfirmRu: /Dialog::CreateOkCancel\(description=Создать выбранный мод Разлом/,
   genericDialog: /Dialog::CreateOkCancel\(/,
   genericDialogNonInteractive: /leftItem=nil/,
   sendResult: /Dialog\.lua:\s*Dialog::SendResult\((\d+)\)/,
@@ -288,24 +292,39 @@ export function processRivenPatterns(
   let rivenDialogHandled = skipRivenFromFilePoll;
 
   const rivenCycleMatch = !skipRivenFromFilePoll ? line.match(RIVEN_PATTERNS.cycleConfirmEn) : null;
+  const rivenCycleRuMatch =
+    !rivenCycleMatch && !skipRivenFromFilePoll ? line.match(RIVEN_PATTERNS.cycleConfirmRu) : null;
+  const rivenCycleRuTruncated =
+    !rivenCycleMatch &&
+    !rivenCycleRuMatch &&
+    !skipRivenFromFilePoll &&
+    _rivenSessionActive &&
+    RIVEN_PATTERNS.cycleConfirmRuTruncated.test(line);
   if (
-    rivenCycleMatch &&
+    (rivenCycleMatch || rivenCycleRuMatch || rivenCycleRuTruncated) &&
     !(!_rivenSessionActive && Date.now() - _rivenForceEndedAt < RIVEN_FORCE_END_COOLDOWN_MS)
   ) {
     rivenDialogHandled = true;
     _rivenSessionActive = true;
     resetRivenIdleTimer();
     _rivenPendingDialog = "roll_confirm";
-    const weapon = rivenCycleMatch[1].trim();
-    const cost = parseInt(rivenCycleMatch[2].replace(/[,. ]/g, ""), 10) || 0;
-    log.info(`[EELog] Riven roll pending: weapon=${weapon}, cost=${cost}`);
+    // For Russian dialogs pass "" so onRivenRollPending keeps the canonical
+    // English weapon resolved from diorama load / fits-in label.
+    const weapon = rivenCycleMatch ? rivenCycleMatch[1].trim() : "";
+    const rawCost = rivenCycleMatch
+      ? rivenCycleMatch[2]
+      : rivenCycleRuMatch
+        ? rivenCycleRuMatch[2]
+        : "";
+    const cost = parseInt(rawCost.replace(/[,. \u00a0]/g, ""), 10) || 0;
+    log.info(`[EELog] Riven roll pending: weapon=${weapon || "(ru)"}, cost=${cost}`);
     _callbacks.onRivenRollPending?.(weapon, cost);
   }
 
   if (
     !rivenDialogHandled &&
     !skipRivenFromFilePoll &&
-    RIVEN_PATTERNS.choiceConfirmEn.test(line) &&
+    (RIVEN_PATTERNS.choiceConfirmEn.test(line) || RIVEN_PATTERNS.choiceConfirmRu.test(line)) &&
     !(!_rivenSessionActive && Date.now() - _rivenForceEndedAt < RIVEN_FORCE_END_COOLDOWN_MS)
   ) {
     rivenDialogHandled = true;
@@ -315,7 +334,7 @@ export function processRivenPatterns(
     const now = Date.now();
     if (now - _lastRivenChoiceDialogAt >= RIVEN_CHOICE_DIALOG_COOLDOWN_MS) {
       _lastRivenChoiceDialogAt = now;
-      log.info("[EELog] Riven choice dialog detected (English)");
+      log.info("[EELog] Riven choice dialog detected");
     }
   }
 

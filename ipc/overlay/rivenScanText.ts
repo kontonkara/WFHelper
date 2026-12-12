@@ -127,8 +127,120 @@ const NUMBER_END = String.raw`(?!\.?\d|[A-Za-z](?![A-Za-z]))`;
 const X_VALUE = new RegExp(String.raw`x\s*(\d+\.?\d*)` + NUMBER_END, "gi");
 const SIGNED_VALUE = new RegExp(String.raw`[+\-\u2013]\s*(\d+\.?\d*)` + NUMBER_END, "g");
 
+const RU_STAT_HOMOGLYPHS: Readonly<Record<string, string>> = {
+  A: "А",
+  B: "В",
+  C: "С",
+  E: "Е",
+  H: "Н",
+  K: "К",
+  M: "М",
+  O: "О",
+  P: "Р",
+  T: "Т",
+  X: "Х",
+  a: "а",
+  c: "с",
+  e: "е",
+  k: "к",
+  o: "о",
+  p: "р",
+  x: "х",
+  y: "у",
+};
+
+const RU_RIVEN_TRANSLATIONS: ReadonlyArray<readonly [RegExp, string]> = Object.freeze([
+  [
+    /к\s*шансу\s+получить\s+дополнительн[а-яё]*\s+сч[её]тчик[а-яё]*\s+комбо/gi,
+    "Additional Combo Count Chance",
+  ],
+  [/к\s*шансу\s+получить\s+сч[её]тчик[а-яё]*\s+комбо/gi, "Chance to Gain Combo Count"],
+  [
+    /к\s*шансу\s+критическ[а-яё]*\s+урона\s+при\s*атаках\s+в\s*скольжени[а-яё]*/gi,
+    "Critical Chance for Slide Attack",
+  ],
+  [/к\s*эффективности\s+тяж[её]л[а-яё]*\s+атак[а-яё]*/gi, "Heavy Attack Efficiency"],
+  [/к\s*шансу\s+критическ[а-яё]*\s+атак[а-яё]*/gi, "Critical Chance"],
+  [/шанс[а-яё]*\s+крит\.?(?:\s*урона)?/gi, "Critical Chance"],
+  [/крит\.?\s*урона/gi, "Critical Damage"],
+  [/к\s*вместимости\s+магазина/gi, "Magazine Capacity"],
+  [/к\s*скорости\s+перезарядки/gi, "Reload Speed"],
+  [/к\s*скорости\s+пол[её]та\s+снаряда/gi, "Projectile Speed"],
+  [/к\s*длительности\s+статуса/gi, "Status Duration"],
+  [/к\s*длительности\s+комбо/gi, "Combo Duration"],
+  [/к\s*стартовому\s+сч[её]тчику\s+комбо/gi, "Initial Combo"],
+  [/к\s*шансу\s+статуса/gi, "Status Chance"],
+  [/к\s*пронзанию\s+навылет/gi, "Punch Through"],
+  [/к\s*скорострельности/gi, "Fire Rate"],
+  [/скорость\s+атаки/gi, "Attack Speed"],
+  [/дальность\s+поражения/gi, "Range"],
+  [/максимум\s+патронов/gi, "Ammo Maximum"],
+  [/к\s*отдаче/gi, "Weapon Recoil"],
+  [/мультивыстрел[а-яё]*/gi, "Multishot"],
+  [/приближени[а-яё]*/gi, "Zoom"],
+  [/урона\s+в\s*ближнем\s+бою/gi, "Melee Damage"],
+  [/урона\s+при\s*добивании/gi, "Finisher Damage"],
+  [/урона\s+корпус[а-яё]*/gi, "Damage to Corpus"],
+  [/урона\s+гринир[а-яё]*/gi, "Damage to Grineer"],
+  [/урона\s+зараж[её]нн[а-яё]*/gi, "Damage to Infested"],
+  [/урона\s*(?:[^\sа-яёА-ЯЁ\n]{1,4}\s*|[A-Za-zА-Яа-яЁё]\s+)?электричеств[а-яё]*/gi, "Electricity"],
+  [/урона\s*(?:[^\sа-яёА-ЯЁ\n]{1,4}\s*|[A-Za-zА-Яа-яЁё]\s+)?огн[её]м/gi, "Heat"],
+  [/урона\s*(?:[^\sа-яёА-ЯЁ\n]{1,4}\s*|[A-Za-zА-Яа-яЁё]\s+)?холод[а-яё]*/gi, "Cold"],
+  [/урона\s*(?:[^\sа-яёА-ЯЁ\n]{1,4}\s*|[A-Za-zА-Яа-яЁё]\s+)?токсин[а-яё]*/gi, "Toxin"],
+  [/(?:[^\s\d%+.,\-x\n]{1,3}\s+)?пронзающ[а-яё]*\s+урона/gi, "Puncture"],
+  [/(?:[^\s\d%+.,\-x\n]{1,3}\s+)?ударн[а-яё]*\s+урона/gi, "Impact"],
+  [/(?:[^\s\d%+.,\-x\n]{1,3}\s+)?разрезающ[а-яё]*\s+урона/gi, "Slash"],
+  [/(?<![а-яёА-ЯЁ])урона(?![а-яёА-ЯЁ])/gi, "Damage"],
+]);
+
+function translateRussianRivenText(raw: string): string {
+  if (!/[А-Яа-яЁё]{2,}/.test(raw)) return raw;
+  let text = raw.replace(/(^|[\s(])[хХ](?=\s*\d)/gm, "$1x");
+  text = text
+    .split(/\r?\n/)
+    .map((line) => {
+      const isStatLine = /^[+\-\u2013x×]\s*\d/i.test(line.trim());
+      if (!/[А-Яа-яЁё]/.test(line) && !isStatLine) {
+        if (/^[ABCEHKMOPTXacekopyx\s.-]+$/.test(line.trim()) && line.trim().length >= 3) {
+          return line.replace(/[ABCEHKMOPTXacekopyx]/g, (c) => RU_STAT_HOMOGLYPHS[c] || c);
+        }
+        return line;
+      }
+      return line
+        .replace(/[A-Za-zА-Яа-яЁё0-9.-]+/g, (word) => {
+          if (/^[xXхХ]\d/.test(word) || /\d/.test(word)) return word;
+          if (
+            /[А-Яа-яЁё]/.test(word) ||
+            ((isStatLine || word.length >= 3) && /^[ABCEHKMOPTXacekopyx.-]+$/.test(word))
+          ) {
+            return word.replace(/[ABCEHKMOPTXacekopyx]/g, (c) => RU_STAT_HOMOGLYPHS[c] || c);
+          }
+          return word;
+        })
+        .replace(/(^|[\s(])[хХ](?=\s*\d)/gm, "$1x");
+    })
+    .join("\n");
+  text = text
+    .replace(/(?<![А-Яа-яЁё])уро\s+на(?![А-Яа-яЁё])/gi, "урона")
+    .replace(/(?<![А-Яа-яЁё])муль\s+тивыстрел/gi, "мультивыстрел");
+  text = text.replace(
+    /([А-Яа-яЁё.])\s*\n+\s*[^А-Яа-яЁё\d+\-\n]{0,4}(?=(?:статуса|урона|комбо|атак[а-яё]*|при\s+тяж|для\s+лук|луков|в\s+ближнем|ближнем\s+бою|бою|добивании|перезарядки|магазина|патронов|снаряда|пол[её]та|поражения|навылет|скольжени|тяж[её]л|сч[её]тчик|дополнительн|получить|корпус|гринир|зараж|электричеств|огн[её]м|холод|токсин|\(?x2))/gi,
+    "$1 ",
+  );
+  // Normalize Russian seconds suffix on Combo Duration before stat matching.
+  text = text.replace(/(\d)\s*[cCсС](?=\s+к\s+длительности|\s*$)/gm, "$1s");
+  // Strip Russian bow and heavy-attack multiplier qualifiers.
+  text = text.replace(/\(\s*x\d+\s*для\s*лук[а-яё]*\s*\)?/gi, "");
+  text = text.replace(/\(\s*x\d+\s*при\s*тяж[её]л[а-яё]*\s*(?:атак[а-яё]*)?\s*\)?/gi, "");
+  text = text.replace(/\bx\d+\s*(?:для\s*лук[а-яё]*|при\s*тяж[её]л[а-яё]*\s*атак[а-яё]*)/gi, "");
+  for (const [pattern, replacement] of RU_RIVEN_TRANSLATIONS) {
+    text = text.replace(pattern, replacement);
+  }
+  return text;
+}
+
 function preprocessOcrText(raw: string): string {
-  let text = raw.replace(TRAIT_LOCK_TAIL, "$1");
+  let text = translateRussianRivenText(raw).replace(TRAIT_LOCK_TAIL, "$1");
   // The padlock leading a locked stat can read as a digit ("8 +99,5%"); glued to a
   // multiplier, "8x1,51" collapsed to "81.51" and the stat lost its value.
   text = text.replace(/^\d(?=x\s*\d)/gim, "");
@@ -318,7 +430,7 @@ const STAT_NAME_WORDS: ReadonlySet<string> = new Set([
 function hasTitleAboveStats(cleaned: string): boolean {
   for (const line of cleaned.split(/\r?\n/)) {
     if (looksStatLike(line)) return false;
-    const words = line.toLowerCase().match(/[a-z]{4,}/g) ?? [];
+    const words = line.toLowerCase().match(/[a-zа-яё]{4,}/g) ?? [];
     if (words.some((word) => !STAT_NAME_WORDS.has(word))) return true;
   }
   return false;
@@ -523,7 +635,7 @@ export function looksLikeWholeStatLine(line: string): boolean {
   if (!looksStatLike(line)) return false;
   // "x2 for Hea Attacks" is a wrapped qualifier, not a stat of its own.
   if (/\bx\d+\s*fo/i.test(line) && !/[+\-–]\s*\d/.test(line)) return false;
-  return (line.match(/[A-Za-z]/g)?.length ?? 0) >= MIN_DROPPED_STAT_NAME_CHARS;
+  return (line.match(/[A-Za-zА-Яа-яЁё]/g)?.length ?? 0) >= MIN_DROPPED_STAT_NAME_CHARS;
 }
 
 function parseStatsFromLines(text: string, dropped?: string[]): RivenStat[] {

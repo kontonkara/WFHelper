@@ -42,6 +42,9 @@ const _weaponByNameLc = new Map<string, WeaponInfo>();
 /** Lowercase weapon name -> display-cased name (for findWeaponInText) */
 const _weaponDisplayNames = new Map<string, string>();
 
+/** Lowercase Russian weapon name -> canonical English display name */
+const _weaponDisplayNamesRu = new Map<string, string>();
+
 /** Normalized weapon name -> display-cased name */
 const _weaponDisplayNamesNormalized = new Map<string, string>();
 
@@ -172,10 +175,31 @@ function weaponNameRank(productCategory: string): number {
   return productCategory === "DrifterMelee" ? 0 : 1;
 }
 
-function normalizeWeaponOcrText(text: string): string {
+const WEAPON_LATIN_TO_CYR: Readonly<Record<string, string>> = {
+  a: "а",
+  c: "с",
+  e: "е",
+  k: "к",
+  o: "о",
+  p: "р",
+  x: "х",
+  y: "у",
+};
+
+function foldWeaponCyrillic(text: string): string {
   return String(text || "")
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/ё/g, "е")
+    .split(/\s+/)
+    .map((word) =>
+      /[а-я]/.test(word) ? word.replace(/[acekopyx]/g, (c) => WEAPON_LATIN_TO_CYR[c] || c) : word,
+    )
+    .join(" ");
+}
+
+function normalizeWeaponOcrText(text: string): string {
+  return foldWeaponCyrillic(text)
+    .replace(/[^a-zа-я0-9]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -219,6 +243,7 @@ function ensureBuilt(): void {
   try {
     /* eslint-disable @typescript-eslint/no-explicit-any -- untyped warframe-public-export-plus */
     const dict: Readonly<Record<string, string>> = readPepDict("en") || {};
+    const dictRu: Readonly<Record<string, string>> = readPepDict("ru") || {};
     const weapons = (readPepExport("ExportWeapons") || {}) as Record<string, Record<string, any>>;
     const upgrades = (readPepExport("ExportUpgrades") || {}) as Record<string, Record<string, any>>;
     /* eslint-enable @typescript-eslint/no-explicit-any */
@@ -252,6 +277,15 @@ function ensureBuilt(): void {
       }
       _weaponDisplayNames.set(nameLc, name);
       _weaponDisplayNamesNormalized.set(normalizeWeaponOcrText(name), name);
+      if (typeof w.name === "string" && w.name.startsWith("/") && dictRu[w.name]) {
+        const ruName = String(dictRu[w.name]).trim();
+        const ruLc = ruName.toLowerCase().replace(/ё/g, "е");
+        if (ruLc && ruLc !== nameLc) {
+          _weaponDisplayNamesRu.set(ruLc, name);
+          const ruNorm = normalizeWeaponOcrText(ruName);
+          if (ruNorm) _weaponDisplayNamesNormalized.set(ruNorm, name);
+        }
+      }
       _weaponByUniqueName.set(uniqueName, name);
       weaponCount++;
     }
@@ -464,7 +498,7 @@ export function findWeaponInText(text: string): string | null {
   ensureBuilt();
   const lineStarts = String(text || "")
     .split(/\r?\n/)
-    .map((line) => line.trim().toLowerCase())
+    .map((line) => foldWeaponCyrillic(line.trim()))
     .filter(Boolean);
 
   let bestExact: string | null = null;
@@ -474,12 +508,23 @@ export function findWeaponInText(text: string): string | null {
     if (nameLc.length < 3) continue; // skip very short names to avoid false positives
     // Anchored, and on a word boundary: "Lex" must not match "Lexi-gelitron".
     const anchored = lineStarts.some(
-      (line) => line.startsWith(nameLc) && !/[a-z0-9]/.test(line.charAt(nameLc.length)),
+      (line) => line.startsWith(nameLc) && !/[a-zа-я0-9]/.test(line.charAt(nameLc.length)),
     );
     if (anchored) {
       // Keys are lowercased; recover the display-cased name from the parallel map.
       bestExact = _weaponDisplayNames.get(nameLc) || nameLc;
       bestExactLen = nameLc.length;
+    }
+  }
+  for (const [ruLc, enDisplay] of _weaponDisplayNamesRu) {
+    if (ruLc.length <= bestExactLen) continue;
+    if (ruLc.length < 3) continue;
+    const anchored = lineStarts.some(
+      (line) => line.startsWith(ruLc) && !/[a-zа-я0-9]/.test(line.charAt(ruLc.length)),
+    );
+    if (anchored) {
+      bestExact = enDisplay;
+      bestExactLen = ruLc.length;
     }
   }
 
@@ -561,10 +606,33 @@ export function findWeaponByLabelLine(lines: string[]): WeaponLabelMatch | null 
   ensureBuilt();
   let best: { name: string; exact: boolean; len: number; distance: number } | null = null;
   for (const raw of lines) {
-    const norm = normalizeWeaponOcrText(raw);
+    let norm = normalizeWeaponOcrText(raw);
     if (norm.length < 3) continue;
 
-    const exactName = _weaponDisplayNamesNormalized.get(norm);
+    let exactName = _weaponDisplayNamesNormalized.get(norm);
+    if (!exactName && /[а-я]/.test(norm)) {
+      const cyrOnly = norm
+        .replace(/[a-z]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (cyrOnly.length >= 3) {
+        const hit = _weaponDisplayNamesNormalized.get(cyrOnly);
+        if (hit) {
+          norm = cyrOnly;
+          exactName = hit;
+        }
+      }
+    }
+    if (!exactName) {
+      const trimmedLead = norm.replace(/^\S\s+/, "").trim();
+      if (trimmedLead.length >= 3 && trimmedLead !== norm) {
+        const hit = _weaponDisplayNamesNormalized.get(trimmedLead);
+        if (hit) {
+          norm = trimmedLead;
+          exactName = hit;
+        }
+      }
+    }
     if (exactName) {
       if (!best || !best.exact || norm.length > best.len) {
         best = { name: exactName, exact: true, len: norm.length, distance: 0 };
