@@ -57,6 +57,7 @@ scripts/train-paddleocr/
 *.pth
 *.onnx
 !assets/riven-ocr/**/*.onnx
+!resources/riven-ocr/**/*.onnx
 *.tar
 
 # Python bytecode

@@ -4,7 +4,8 @@
 export function normalizeOcrPhrase(value: unknown): string {
   return String(value || "")
     .toUpperCase()
-    .replace(/[^A-Z0-9\s]+/g, " ")
+    .replace(/Ё/g, "Е")
+    .replace(/[^A-ZА-Я0-9\s]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }

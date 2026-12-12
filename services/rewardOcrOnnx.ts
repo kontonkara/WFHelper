@@ -94,13 +94,55 @@ export function splitStripRows(mono: Uint8Array, width: number, height: number):
   return out.filter((seg) => seg.y2 - seg.y1 + 1 >= MIN_LINE_HEIGHT).sort((a, b) => a.y1 - b.y1);
 }
 
-/** Restore spaces lost by the CH model at item-name case boundaries. */
+const RU_HOMOGLYPHS: Readonly<Record<string, string>> = {
+  A: "А",
+  B: "В",
+  C: "С",
+  E: "Е",
+  H: "Н",
+  K: "К",
+  M: "М",
+  O: "О",
+  P: "Р",
+  T: "Т",
+  X: "Х",
+  a: "а",
+  c: "с",
+  e: "е",
+  k: "к",
+  o: "о",
+  p: "р",
+  x: "х",
+  y: "у",
+};
+const RU_HOMOGLYPH_RE = /[ABCEHKMOPTXacekopyx]/g;
+const RU_ALL_HOMOGLYPH_RE = /^[ABCEHKMOPTXacekopyxА-Яа-яЁё'-]+$/;
+
+function foldCyrillicHomoglyphsInRow(text: string): string {
+  if (!/[А-Яа-яЁё]/.test(text)) return text;
+  return text
+    .split(" ")
+    .map((word) => {
+      if (/^\d+[xX]$/.test(word)) return word;
+      if (/[А-Яа-яЁё]/.test(word) || (word.length >= 3 && RU_ALL_HOMOGLYPH_RE.test(word))) {
+        return word.replace(RU_HOMOGLYPH_RE, (c) => RU_HOMOGLYPHS[c] || c);
+      }
+      return word;
+    })
+    .join(" ");
+}
+
+/** Restore spaces lost by the recognizer at case boundaries and normalize Cyrillic homoglyphs. */
 export function cleanOnnxRowText(text: string): string {
-  return String(text || "")
+  const cleaned = String(text || "")
+    .replace(/:/g, " ")
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/[^A-Za-z0-9 &'-]/g, " ")
+    .replace(/([0-9])([А-ЯЁ])/g, "$1 $2")
+    .replace(/^(\d+)\s*[xXхХ](?=\s|$|[A-Za-zА-Яа-яЁё])/, "$1X ")
+    .replace(/[^A-Za-zА-Яа-яЁё0-9 &'-]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+  return foldCyrillicHomoglyphsInRow(cleaned);
 }
 
 interface RewardStripRow {

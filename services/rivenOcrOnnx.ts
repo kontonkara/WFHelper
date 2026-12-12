@@ -1,7 +1,8 @@
-/** YOLO stat-line detection followed by PaddleOCR CH v3 recognition. */
+/** YOLO stat-line detection followed by switchable PaddleOCR recognition (CH v3 / ESLAV v5). */
 
 import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
+import { getGameLocale } from "./gameLocale";
 import { withScope } from "./logger";
 import { resolveRuntimeResourcePath } from "./runtimeResources";
 import { loadSharp } from "./sharpRuntime";
@@ -25,6 +26,49 @@ const RIVEN_OCR_ASSET_DIR = "riven-ocr";
 const YOLO_MODEL_PARTS = [RIVEN_OCR_ASSET_DIR, "yolo", "stat_line_detector.onnx"] as const;
 const CH_REC_MODEL_PARTS = [RIVEN_OCR_ASSET_DIR, "paddle", "ch_PP-OCRv3_rec_infer.onnx"] as const;
 const CH_DICT_PARTS = [RIVEN_OCR_ASSET_DIR, "paddle", "ch_dict.txt"] as const;
+const ESLAV_REC_MODEL_PARTS = [
+  RIVEN_OCR_ASSET_DIR,
+  "paddle",
+  "eslav_PP-OCRv5_rec_infer.onnx",
+] as const;
+const ESLAV_DICT_PARTS = [RIVEN_OCR_ASSET_DIR, "paddle", "eslav_dict.txt"] as const;
+
+type OcrRecognizerProfile = "ch" | "eslav";
+const CYRILLIC_GAME_LOCALES: ReadonlySet<string> = new Set(["ru", "uk"]);
+
+// Dual-script Cyrillic/Latin visual twins whose softmax mass splits in eslav_PP-OCRv5.
+const ESLAV_VISUAL_TWIN_GROUPS: ReadonlyArray<readonly string[]> = [
+  ["a", "а"],
+  ["A", "А"],
+  ["e", "е"],
+  ["E", "Е"],
+  ["y", "у"],
+  ["o", "о", "O", "О"],
+  ["c", "с", "C", "С"],
+  ["p", "р", "P", "Р"],
+  ["x", "х", "X", "Х"],
+  ["k", "к", "K", "К"],
+  ["B", "В", "в"],
+  ["H", "Н", "н"],
+  ["M", "М", "м"],
+  ["T", "Т", "т"],
+];
+
+function buildHomoglyphTwins(dict: readonly string[]): Map<number, number[]> {
+  const idxByChar = new Map<string, number>();
+  for (let i = 1; i < dict.length; i++) idxByChar.set(dict[i], i);
+  const map = new Map<number, number[]>();
+  for (const group of ESLAV_VISUAL_TWIN_GROUPS) {
+    const indices = group
+      .map((ch) => idxByChar.get(ch))
+      .filter((i): i is number => i !== undefined);
+    for (const idx of indices) {
+      const others = indices.filter((o) => o !== idx);
+      if (others.length > 0) map.set(idx, others);
+    }
+  }
+  return map;
+}
 
 /** Keeps ONNX tensor data unknown until each output kind is narrowed. */
 interface OrtInferenceSession {
@@ -35,17 +79,58 @@ interface OrtInferenceSession {
   ): Promise<Record<string, { data: unknown; dims: readonly number[] }>>;
 }
 
+interface RecognizerBundle {
+  session: OrtInferenceSession;
+  dict: string[];
+  visualTwins: Map<number, number[]>;
+}
+
+interface RecognizerSlot {
+  modelParts: readonly string[];
+  dictParts: readonly string[];
+  label: string;
+  useVisualTwins: boolean;
+  promise: Promise<RecognizerBundle> | null;
+  permanentError: Error | null;
+}
+
 let _yoloSessionPromise: Promise<OrtInferenceSession> | null = null;
 let _yoloInputName = "";
 let _yoloInputSize = 640;
 
-let _chRecSessionPromise: Promise<OrtInferenceSession> | null = null;
-let _chDict: string[] = [];
-
 // A missing model file won't fix itself, so don't retry the load on every
 // call. Transient errors still clear the promise so the next call retries.
 let _yoloSessionPermanentError: Error | null = null;
-let _chRecSessionPermanentError: Error | null = null;
+
+const _recognizerSlots: Record<OcrRecognizerProfile, RecognizerSlot> = {
+  ch: {
+    modelParts: CH_REC_MODEL_PARTS,
+    dictParts: CH_DICT_PARTS,
+    label: "PaddleOCR CH v3",
+    useVisualTwins: false,
+    promise: null,
+    permanentError: null,
+  },
+  eslav: {
+    modelParts: ESLAV_REC_MODEL_PARTS,
+    dictParts: ESLAV_DICT_PARTS,
+    label: "PaddleOCR ESLAV v5",
+    useVisualTwins: true,
+    promise: null,
+    permanentError: null,
+  },
+};
+
+function eslavRecognizerAvailable(): boolean {
+  return (
+    existsSync(resolveRuntimeResourcePath(...ESLAV_REC_MODEL_PARTS)) &&
+    existsSync(resolveRuntimeResourcePath(...ESLAV_DICT_PARTS))
+  );
+}
+
+function activeRecognizerProfile(): OcrRecognizerProfile {
+  return CYRILLIC_GAME_LOCALES.has(getGameLocale()) && eslavRecognizerAvailable() ? "eslav" : "ch";
+}
 
 async function getYoloSession(): Promise<OrtInferenceSession> {
   if (_yoloSessionPermanentError) throw _yoloSessionPermanentError;
@@ -77,39 +162,44 @@ async function getYoloSession(): Promise<OrtInferenceSession> {
   return _yoloSessionPromise;
 }
 
-async function getChRecSession(): Promise<OrtInferenceSession> {
-  if (_chRecSessionPermanentError) throw _chRecSessionPermanentError;
-  if (_chRecSessionPromise) return _chRecSessionPromise;
+async function getRecognizerBundle(profile: OcrRecognizerProfile): Promise<RecognizerBundle> {
+  const slot = _recognizerSlots[profile];
+  if (slot.permanentError) throw slot.permanentError;
+  if (slot.promise) return slot.promise;
 
-  _chRecSessionPromise = (async () => {
-    const modelPath = resolveRuntimeResourcePath(...CH_REC_MODEL_PARTS);
-    const dictPath = resolveRuntimeResourcePath(...CH_DICT_PARTS);
+  slot.promise = (async () => {
+    const modelPath = resolveRuntimeResourcePath(...slot.modelParts);
+    const dictPath = resolveRuntimeResourcePath(...slot.dictParts);
     if (!existsSync(modelPath)) {
-      const err = new Error(`PaddleOCR CH model not found at ${modelPath}`);
-      _chRecSessionPermanentError = err;
+      const err = new Error(`${slot.label} model not found at ${modelPath}`);
+      slot.permanentError = err;
       throw err;
     }
 
     const ort: typeof import("onnxruntime-node") = require("onnxruntime-node");
 
+    let dict: string[] = [];
     // Split CRLF explicitly; leaving \r on dictionary characters corrupts CTC decoding.
     if (existsSync(dictPath)) {
       const dictContent = readFileSync(dictPath, "utf8");
       const lines = dictContent.split(/\r?\n/);
       if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-      _chDict = ["blank", ...lines];
+      dict = ["blank", ...lines];
     }
 
+    const visualTwins = slot.useVisualTwins
+      ? buildHomoglyphTwins(dict)
+      : new Map<number, number[]>();
     const session = await ort.InferenceSession.create(modelPath, ortCpuSessionOptions());
 
-    log.info(`[RivenOcrOnnx] PaddleOCR CH v3 loaded - ${_chDict.length} chars (incl. blank)`);
-    return session;
+    log.info(`[RivenOcrOnnx] ${slot.label} loaded - ${dict.length} chars (incl. blank)`);
+    return { session, dict, visualTwins };
   })().catch((err) => {
-    _chRecSessionPromise = null;
+    slot.promise = null;
     throw err;
   });
 
-  return _chRecSessionPromise;
+  return slot.promise;
 }
 
 /** Checks whether both model files exist without loading them. */
@@ -344,6 +434,8 @@ function ctcGreedyDecode(
   seqLen: number,
   numClasses: number,
   batchIdx: number,
+  dict: readonly string[],
+  visualTwins: ReadonlyMap<number, number[]>,
 ): OcrLineResult {
   const offset = batchIdx * seqLen * numClasses;
   const textParts: string[] = [];
@@ -363,9 +455,17 @@ function ctcGreedyDecode(
     }
 
     if (bestIdx !== 0 && bestIdx !== prev) {
-      if (bestIdx < _chDict.length) {
-        textParts.push(_chDict[bestIdx]);
-        confParts.push(bestVal);
+      if (bestIdx < dict.length) {
+        let conf = bestVal;
+        const twins = visualTwins.get(bestIdx);
+        if (twins) {
+          for (const twinIdx of twins) {
+            if (twinIdx < numClasses) conf += preds[base + twinIdx];
+          }
+          if (conf > 1) conf = 1;
+        }
+        textParts.push(dict[bestIdx]);
+        confParts.push(conf);
       }
     }
     prev = bestIdx;
@@ -381,7 +481,7 @@ function ctcGreedyDecode(
 // The element icon after a whole value decodes as one non-ASCII glyph; on 263
 // benchmark cards that glyph alone held a correct "+167,3% Impact" line at 0.799.
 const ICON_GLYPH_AFTER_VALUE =
-  /^([+\-\u2013x\u00d7]?\s*\d(?:[\d.,]*\d)?(?:%\s*|\s+))([\u0080-\uffff])(?=\s*[A-Za-z])/;
+  /^([+\-\u2013x\u00d7хХ]?\s*\d(?:[\d.,]*\d)?(?:%\s*|\s+))([\u0080-\u0400\u0402-\u040f\u0450\u0452-\uffff])(?=\s*[A-Za-zА-Яа-яЁё])/;
 
 // The crop padding decodes as edge spaces at 0.5-0.7 that trim() drops; counted,
 // they pulled a correct "+86,5% Heat" icon line from 0.811 to 0.799, under the gate.
@@ -411,12 +511,12 @@ function cropWidthAt48(crop: RgbCrop): number {
   return Math.ceil(REC_IMG_HEIGHT * (crop.width / crop.height));
 }
 
-function outputBytes(count: number, imgW: number): number {
-  return count * Math.ceil(imgW / 8) * Math.max(1, _chDict.length) * 4;
+function outputBytes(count: number, imgW: number, dictLength: number): number {
+  return count * Math.ceil(imgW / 8) * Math.max(1, dictLength) * 4;
 }
 
 /** Crop indices grouped by width, each group small enough to decode at once. */
-function recognitionChunks(crops: RgbCrop[]): number[][] {
+function recognitionChunks(crops: RgbCrop[], dictLength: number): number[][] {
   const order = crops.map((_, index) => index);
   order.sort((a, b) => cropWidthAt48(crops[a]) - cropWidthAt48(crops[b]));
 
@@ -427,7 +527,7 @@ function recognitionChunks(crops: RgbCrop[]): number[][] {
     const width = cropWidthAt48(crops[index]);
     // Real stat lines top out near 59:1, so a crop that busts the budget on its own
     // is a detector artifact; padding it to 48px tall would allocate over 100MB.
-    if (outputBytes(1, width) > REC_OUTPUT_BUDGET) {
+    if (outputBytes(1, width, dictLength) > REC_OUTPUT_BUDGET) {
       const crop = crops[index];
       log.warn(`[RivenOcrOnnx] skipped ${crop.width}x${crop.height} crop over the decode budget`);
       continue;
@@ -437,7 +537,7 @@ function recognitionChunks(crops: RgbCrop[]): number[][] {
     const fits =
       current.length < REC_MAX_CHUNK &&
       merged <= narrowest * REC_MAX_PAD_STRETCH &&
-      outputBytes(current.length + 1, merged) <= REC_OUTPUT_BUDGET;
+      outputBytes(current.length + 1, merged, dictLength) <= REC_OUTPUT_BUDGET;
     if (current.length > 0 && !fits) {
       chunks.push(current);
       current = [];
@@ -453,12 +553,12 @@ function recognitionChunks(crops: RgbCrop[]): number[][] {
 /** Recognizes crops in width-sorted chunks so one wide crop only pads its own kind. */
 async function recognizeCropsBatch(crops: RgbCrop[]): Promise<OcrLineResult[]> {
   if (crops.length === 0) return [];
-  const session = await getChRecSession();
+  const bundle = await getRecognizerBundle(activeRecognizerProfile());
 
   const results: OcrLineResult[] = crops.map(() => ({ text: "", confidence: 0 }));
-  for (const indices of recognitionChunks(crops)) {
+  for (const indices of recognitionChunks(crops, bundle.dict.length)) {
     const chunk = await recognizeChunk(
-      session,
+      bundle,
       indices.map((index) => crops[index]),
     );
     for (let slot = 0; slot < indices.length; slot++) results[indices[slot]] = chunk[slot];
@@ -468,9 +568,10 @@ async function recognizeCropsBatch(crops: RgbCrop[]): Promise<OcrLineResult[]> {
 
 /** Aspect-preserving resize, normalization, and padding into one batch tensor. */
 async function recognizeChunk(
-  session: OrtInferenceSession,
+  bundle: RecognizerBundle,
   crops: RgbCrop[],
 ): Promise<OcrLineResult[]> {
+  const { session, dict, visualTwins } = bundle;
   const ort: typeof import("onnxruntime-node") = require("onnxruntime-node");
 
   const sharp = loadSharp();
@@ -525,22 +626,79 @@ async function recognizeChunk(
 
   const results: OcrLineResult[] = [];
   for (let b = 0; b < batchSize; b++) {
-    results.push(ctcGreedyDecode(preds, seqLen, numClasses, b));
+    results.push(ctcGreedyDecode(preds, seqLen, numClasses, b, dict, visualTwins));
   }
 
   return results;
 }
 
-/** Deterministic corrections for known PaddleOCR CH misreads (ports postprocess_ocr_text). */
+const RIVEN_LATIN_TO_CYR: Readonly<Record<string, string>> = {
+  A: "А",
+  B: "В",
+  C: "С",
+  E: "Е",
+  H: "Н",
+  K: "К",
+  M: "М",
+  O: "О",
+  P: "Р",
+  T: "Т",
+  X: "Х",
+  a: "а",
+  c: "с",
+  e: "е",
+  k: "к",
+  o: "о",
+  p: "р",
+  x: "х",
+  y: "у",
+};
+const RIVEN_HOMOGLYPH_RE = /[ABCEHKMOPTXacekopyx]/g;
+const RIVEN_ALL_HOMOGLYPH_RE = /^[ABCEHKMOPTXacekopyxА-Яа-яЁё.-]+$/;
+const RU_PURE_HOMOGLYPH_WORDS: ReadonlySet<string> = new Set(["урона", "статуса"]);
+
+function foldCyrillicWordHomoglyphs(text: string, forceAllHomoglyph = false): string {
+  const hasCyr = forceAllHomoglyph || /[А-Яа-яЁё]/.test(text);
+  const out = text.replace(/[A-Za-zА-Яа-яЁё0-9.-]+/g, (word) => {
+    if (/^[xXхХ]\d/.test(word) || /\d/.test(word)) return word;
+    if (
+      hasCyr &&
+      (/[А-Яа-яЁё]/.test(word) ||
+        ((forceAllHomoglyph || word.length >= 3) && RIVEN_ALL_HOMOGLYPH_RE.test(word)))
+    ) {
+      return word.replace(RIVEN_HOMOGLYPH_RE, (c) => RIVEN_LATIN_TO_CYR[c] || c);
+    }
+    if (word.length >= 5 && RIVEN_ALL_HOMOGLYPH_RE.test(word)) {
+      const folded = word.replace(RIVEN_HOMOGLYPH_RE, (c) => RIVEN_LATIN_TO_CYR[c] || c);
+      if (RU_PURE_HOMOGLYPH_WORDS.has(folded.toLowerCase())) return folded.toLowerCase();
+    }
+    return word;
+  });
+  return out.replace(/(^|[\s(])[хХ](?=\s*\d)/gm, "$1x");
+}
+
+function repairRussianOcrSplits(text: string): string {
+  return text
+    .replace(/(?<![А-Яа-яЁё])уро\s+на(?![А-Яа-яЁё])/gi, "урона")
+    .replace(/(?<![А-Яа-яЁё])муль\s+тивыстрел/gi, "мультивыстрел");
+}
+
+/** Deterministic corrections for known PaddleOCR misreads (ports postprocess_ocr_text). */
 function postprocessOcrText(text: string): string {
   // Strip asterisk-minus artifact: "*-74,2%" -> "-74,2%"
   text = text.replace(/\*-/g, "-");
+  // Normalize Cyrillic multiplier prefix before digits to ASCII 'x'.
+  text = text.replace(/(^|[\s(])[хХ](?=\s*\d)/gm, "$1x");
+  // Fold Latin homoglyphs inside Cyrillic words and pure-homoglyph Russian stat words
+  text = foldCyrillicWordHomoglyphs(text);
   // Strip > before uppercase: ">Impact" -> "Impact"
-  text = text.replace(/>([A-Z])/g, "$1");
+  text = text.replace(/>([A-ZА-ЯЁ])/g, "$1");
 
-  // Insert spaces before CamelCase boundaries
-  text = text.replace(/%([A-Z])/g, (m) => m[0] + " " + m[1]);
+  // Insert spaces before English CamelCase boundaries or after '%'; never split
+  // mid-word Cyrillic because eslav_PP-OCRv5 emits stray uppercase letters.
+  text = text.replace(/%([A-Za-zА-Яа-яЁё])/g, (m) => m[0] + " " + m[1]);
   text = text.replace(/([a-z])([A-Z])/g, "$1 $2");
+  text = repairRussianOcrSplits(text);
 
   // Word join fixes
   text = text.replace(/Damageto/g, "Damage to");
@@ -551,6 +709,10 @@ function postprocessOcrText(text: string): string {
   text = text.replace(
     /(?:^|\n)(\*?)[A-Za-z]?(\d[,.]?\d*)\s*Damage\s+to\b/gm,
     (_, _star, num) => `x${num} Damage to`,
+  );
+  text = text.replace(
+    /(?:^|\n)(\*?)[A-Za-zА-Яа-яЁё]?(\d[,.]?\d*)\s*урона\s+(Гринир|Корпусу|Зараж[её]нным)/gim,
+    (_, _star, num, faction) => `x${num} урона ${faction}`,
   );
 
   // Common letter misreads
@@ -637,14 +799,129 @@ function normForMerge(s: string): string {
 
 // A lone CJK glyph at 0.04-0.46 confidence (263 benchmark screenshots) is a mark,
 // not text, and can sit between the two halves of a wrapped name.
-const GLYPH_JUNK_LINE = /^[^A-Za-z0-9%+\-\u2013\u00d7]*$/;
+const GLYPH_JUNK_LINE = /^[^A-Za-zА-Яа-яЁё0-9%+\-\u2013\u00d7]*$/;
+const RU_STAT_VALUE_START = /^[+\-\u2013x×хХ]\s*\d/i;
+const RU_STAT_CONT_WORDS: ReadonlySet<string> = new Set([
+  "урона",
+  "статуса",
+  "крит",
+  "критического",
+  "критической",
+  "критическому",
+  "критический",
+  "атаки",
+  "атаках",
+  "атак",
+  "при",
+  "тяжелых",
+  "тяжелой",
+  "для",
+  "луков",
+  "скольжении",
+  "в",
+  "ближнем",
+  "бою",
+  "добивании",
+  "комбо",
+  "счетчик",
+  "счетчику",
+  "получить",
+  "дополнительный",
+  "эффективности",
+  "магазина",
+  "патронов",
+  "перезарядки",
+  "полета",
+  "снаряда",
+  "поражения",
+  "навылет",
+  "электричеством",
+  "огнем",
+  "холодом",
+  "токсином",
+  "корпусу",
+  "гринир",
+  "зараженным",
+  "шансу",
+  "длительности",
+  "скорости",
+  "вместимости",
+  "стартовому",
+  "пронзанию",
+  "скорострельности",
+  "отдаче",
+  "пронзающего",
+  "ударного",
+  "разрезающего",
+  "мультивыстрел",
+  "приближению",
+  "приближение",
+  "максимум",
+  "дальность",
+  "скорость",
+]);
+
+function resolveRussianStatContinuation(text: string): string | null {
+  const trimmed = String(text || "").trim();
+  if (!trimmed || RU_STAT_VALUE_START.test(trimmed)) return null;
+  if (/\b(?:ур\.?\s*м|mr)\b/i.test(trimmed)) return null;
+  const folded = foldCyrillicWordHomoglyphs(trimmed, true)
+    .toLowerCase()
+    .replace(/ё/g, "е")
+    .replace(/[^a-zа-я0-9\s]/g, " ")
+    .replace(/\b[xх]\d+\b/g, " ")
+    .trim();
+  const tokens = folded.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return null;
+  const compact = tokens.join("");
+  if (RU_STAT_CONT_WORDS.has(compact)) return compact;
+  let matchedLong = 0;
+  for (const tok of tokens) {
+    if (RU_STAT_CONT_WORDS.has(tok)) {
+      if (tok.length >= 2) matchedLong += 1;
+      continue;
+    }
+    if (tok.length <= 1 || /^[^a-zа-я]+$/.test(tok)) continue;
+    return null;
+  }
+  return matchedLong > 0 ? repairRussianOcrSplits(foldCyrillicWordHomoglyphs(trimmed, true)) : null;
+}
 
 /** Merges consecutive fragments of a known multi-word stat. */
 export function mergeSplitLines(lines: OcrLineResult[]): OcrLineResult[] {
+  const cardHasCyrillic = lines.some((l) => /[А-Яа-яЁё]{2,}/.test(l.text));
   const merged: OcrLineResult[] = [];
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
+    if (
+      RU_STAT_VALUE_START.test(line.text.trim()) &&
+      (/[А-Яа-яЁё]/.test(line.text) || cardHasCyrillic)
+    ) {
+      let combinedText = cardHasCyrillic
+        ? repairRussianOcrSplits(foldCyrillicWordHomoglyphs(line.text.trimEnd(), true))
+        : repairRussianOcrSplits(line.text.trimEnd());
+      let combinedConf = line.confidence;
+      let next = i + 1;
+      let consumed = false;
+      while (next < lines.length) {
+        let probe = next;
+        while (probe < lines.length && GLYPH_JUNK_LINE.test(lines[probe].text)) probe += 1;
+        if (probe >= lines.length) break;
+        const tailText = resolveRussianStatContinuation(lines[probe].text);
+        if (!tailText) break;
+        combinedText += " " + tailText;
+        combinedConf = Math.min(combinedConf, lines[probe].confidence);
+        next = probe + 1;
+        consumed = true;
+      }
+      if (consumed || combinedText !== line.text.trimEnd()) {
+        merged.push({ text: combinedText, confidence: combinedConf });
+        i = consumed ? next : i + 1;
+        continue;
+      }
+    }
+
     const lineNorm = normForMerge(line.text);
     let statPart = lineNorm.replace(/^[+\-x]?[\d.,]+%?\s*/, "").trim();
     statPart = statPart.replace(/[^a-z0-9 ]/g, "").trim();
@@ -724,7 +1001,7 @@ export async function recognizeStatArea(
   const text = mergedLines.map((l) => l.text).join("\n");
   // Only stat-relevant lines (starting with a value marker) count for minConfidence;
   // title, MR footer, and continuation fragments are excluded.
-  const statLineRe = /^[+\-x×]/i;
+  const statLineRe = /^[+\-x×хХ]/i;
   const statConfs = mergedLines
     .filter((l) => statLineRe.test(l.text.trim()))
     .map((l) => l.confidence);
@@ -746,7 +1023,7 @@ export async function recognizeStatArea(
 // Only value-prefixed lines gate confidence; x needs a digit so the garbled
 // MR badge cannot veto a good read.
 export function hasLowConfidenceLine(result: RivenOcrResult): boolean {
-  const statLineRe = /^[+-]|^[x×]\s*\d/i;
+  const statLineRe = /^[+-]|^[x×хХ]\s*\d/i;
   const statLines = result.lines.filter((l) => statLineRe.test(l.text.trim()));
   if (statLines.length === 0) return false;
   return statLines.some((l) => l.confidence < LOW_CONFIDENCE_THRESHOLD);

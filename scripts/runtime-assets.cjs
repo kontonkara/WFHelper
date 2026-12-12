@@ -17,6 +17,8 @@ module.exports = {
     "riven-ocr/yolo/stat_line_detector.onnx",
     "riven-ocr/paddle/ch_PP-OCRv3_rec_infer.onnx",
     "riven-ocr/paddle/ch_dict.txt",
+    "riven-ocr/paddle/eslav_PP-OCRv5_rec_infer.onnx",
+    "riven-ocr/paddle/eslav_dict.txt",
   ],
   // Shipped only in a packaged build, so the repo check skips them.
   packagedResources: ["scripts/ocr-server.ps1", "scripts/ocr.ps1", "scripts/warframe-watcher.ps1"],

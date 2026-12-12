@@ -22,9 +22,32 @@ export function normalizeForSlug(value: string | null | undefined): string | nul
   return normalized || null;
 }
 
+const OCR_LATIN_TO_CYR_UPPER: Readonly<Record<string, string>> = {
+  A: "А",
+  B: "В",
+  C: "С",
+  E: "Е",
+  H: "Н",
+  K: "К",
+  M: "М",
+  O: "О",
+  P: "Р",
+  T: "Т",
+  X: "Х",
+};
+
 export function normalizeForOcr(value: unknown): string {
-  return String(value || "")
+  const upper = String(value || "")
     .toUpperCase()
+    .replace(/Ё/g, "Е");
+  if (/[А-Я]/.test(upper)) {
+    return upper
+      .replace(/0/g, "О")
+      .replace(/[ABCEHKMOPTX]/g, (c) => OCR_LATIN_TO_CYR_UPPER[c] || c)
+      .replace(/[^А-Я]/g, "")
+      .trim();
+  }
+  return upper
     .replace(/[1|!]/g, "I")
     .replace(/0/g, "O")
     .replace(/5/g, "S")

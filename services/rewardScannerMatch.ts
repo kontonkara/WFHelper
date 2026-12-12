@@ -14,6 +14,11 @@ const RELIC_ERA_TOKENS: ReadonlyArray<{ token: string; text: string }> = Object.
   { token: "neo", text: "NEO" },
   { token: "axi", text: "AXI" },
   { token: "requiem", text: "REQUIEM" },
+  { token: "lith", text: "ЛИТ" },
+  { token: "meso", text: "МЕЗО" },
+  { token: "neo", text: "НЕО" },
+  { token: "axi", text: "АКСИ" },
+  { token: "requiem", text: "РЕКВИЕМ" },
 ]);
 
 function buildWordSet(text: string): Set<string> {
@@ -31,7 +36,7 @@ function escapeRegExp(value: string): string {
 
 function findRewardPhrasePosition(text: string, phrase: string): number {
   if (!text || !phrase) return -1;
-  const match = new RegExp(`(^|[^a-z0-9])${escapeRegExp(phrase)}(?=$|[^a-z0-9])`).exec(text);
+  const match = new RegExp(`(^|[^a-z0-9а-я])${escapeRegExp(phrase)}(?=$|[^a-z0-9а-я])`).exec(text);
   if (!match) return -1;
   return match.index + (match[1]?.length || 0);
 }
@@ -47,7 +52,15 @@ function isUsefulPartialRewardText(text: string): boolean {
 
 export interface SortedItem {
   name: string;
+  _matchName?: string;
   [key: string]: unknown;
+}
+
+function stripMatchAlias<T extends SortedItem>(item: T): T {
+  if (!("_matchName" in item)) return item;
+  const copy = { ...item };
+  delete copy._matchName;
+  return copy;
 }
 
 interface MatchEntry {
@@ -151,7 +164,11 @@ export function matchItemsDetailed(
   threshold: number,
   sortedItems: SortedItem[],
 ): MatchResult {
-  const text = normalizeForSearch(ocrText);
+  const text = normalizeForSearch(ocrText)
+    .replace(/ё/g, "е")
+    .replace(/:/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   if (!text) {
     return { items: [], score: 0, matches: [], exactCount: 0 };
   }
@@ -163,13 +180,18 @@ export function matchItemsDetailed(
 
   for (const item of sortedItems) {
     if (found.length >= MAX_REWARD_SLOTS) break;
-    const normalizedName = normalizeForSearch(item.name);
-    if (!normalizedName || usedNames.has(normalizedName)) continue;
+    const canonicalKey = normalizeForSearch(item.name);
+    const normalizedName = normalizeForSearch(item._matchName || item.name)
+      .replace(/ё/g, "е")
+      .replace(/:/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!normalizedName || usedNames.has(canonicalKey)) continue;
 
     const idx = findRewardPhrasePosition(text, normalizedName);
     if (idx >= 0) {
-      found.push({ item, pos: idx, confidence: 1, mode: "exact" });
-      usedNames.add(normalizedName);
+      found.push({ item: stripMatchAlias(item), pos: idx, confidence: 1, mode: "exact" });
+      usedNames.add(canonicalKey);
     }
   }
 
@@ -180,8 +202,13 @@ export function matchItemsDetailed(
   if (shouldRunOverlapPass) {
     for (const item of sortedItems) {
       if (found.length >= MAX_REWARD_SLOTS) break;
-      const normalizedName = normalizeForSearch(item.name);
-      if (!normalizedName || usedNames.has(normalizedName)) continue;
+      const canonicalKey = normalizeForSearch(item.name);
+      const normalizedName = normalizeForSearch(item._matchName || item.name)
+        .replace(/ё/g, "е")
+        .replace(/:/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!normalizedName || usedNames.has(canonicalKey)) continue;
 
       const itemWords = normalizedName.split(" ").filter((w) => w.length > 2);
       if (itemWords.length === 0) continue;
@@ -195,8 +222,8 @@ export function matchItemsDetailed(
       const firstWord = itemWords.find((w) => words.has(w)) || "";
       const pos = firstWord ? text.indexOf(firstWord) : text.length;
 
-      found.push({ item, pos, confidence: ratio, mode: "overlap" });
-      usedNames.add(normalizedName);
+      found.push({ item: stripMatchAlias(item), pos, confidence: ratio, mode: "overlap" });
+      usedNames.add(canonicalKey);
     }
   }
 
@@ -222,15 +249,30 @@ function similarityScore(a: string, b: string): number {
   return Math.max(0, 1 - distance / Math.max(a.length, b.length, 1));
 }
 
+const MATCH_LATIN_TO_CYR: Readonly<Record<string, string>> = {
+  a: "а",
+  c: "с",
+  e: "е",
+  k: "к",
+  o: "о",
+  p: "р",
+  x: "х",
+  y: "у",
+};
+
 function normalizeRewardWord(word: string): string {
-  const normalized = normalizeForSearch(word).replace(/[^a-z0-9]/g, "");
+  let base = normalizeForSearch(word).replace(/ё/g, "е");
+  if (/[а-я]/.test(base)) {
+    base = base.replace(/[acekopyx]/g, (c) => MATCH_LATIN_TO_CYR[c] || c);
+  }
+  const normalized = base.replace(/[^a-z0-9а-я]/g, "");
   if (!normalized) return "";
   return REWARD_TOKEN_ALIASES[normalized] || normalized;
 }
 
 // The card prints the bonus count as "2 X" while the pool name is "2X Forma
 // Blueprint", so the spacing is collapsed before anything compares the two.
-const QUANTITY_PREFIX_SPACING = /^(\d+)\s+x(?=\s|$)/;
+const QUANTITY_PREFIX_SPACING = /^(\d+)\s+[xх](?=\s|$)/;
 
 function normalizeRewardText(text: string): string {
   return String(text || "")
@@ -254,7 +296,12 @@ const OCR_CONFUSIONS: ReadonlyArray<readonly [RegExp, string]> = Object.freeze([
 ]);
 
 function foldOcrConfusions(value: string): string {
-  let folded = String(value || "").toLowerCase();
+  let folded = String(value || "")
+    .toLowerCase()
+    .replace(/ё/g, "е");
+  if (/[а-я]/.test(folded)) {
+    return folded.replace(/^(\d+)\s*х/, "$1x").replace(/[^a-z0-9а-я]/g, "");
+  }
   for (const [pattern, replacement] of OCR_CONFUSIONS) {
     folded = folded.replace(pattern, replacement);
   }
@@ -296,7 +343,7 @@ function dropQuantityPrefixMismatches(
   const countedSeen = new Set<string>();
   for (const entry of ranked) {
     if (!entry.item) continue;
-    const name = normalizedItemName(entry.item.name);
+    const name = normalizedItemName(entry.item._matchName || entry.item.name);
     const bareName = stripQuantityPrefix(name);
     if (!bareName) continue;
     const counted = bareName !== name;
@@ -371,20 +418,24 @@ function boostUniqueStructuralCandidate(
   const thinSubsequence = new Set<string>();
   for (const entry of ranked) {
     if (!entry.item) continue;
-    const normalizedName = normalizedItemName(entry.item.name);
+    const normalizedName = normalizedItemName(entry.item._matchName || entry.item.name);
+    const canonicalName = entry.item.name;
     if (entry.mode === "substring" && normalizedName.startsWith(`${text} `)) {
-      prefixHits.set(normalizedName, entry);
+      const prev = prefixHits.get(canonicalName);
+      if (!prev || entry.score > prev.score) prefixHits.set(canonicalName, entry);
     } else if (entry.mode === "substring" && containsRewardPhrase(text, normalizedName)) {
-      containsHits.set(normalizedName, entry);
+      const prev = containsHits.get(canonicalName);
+      if (!prev || entry.score > prev.score) containsHits.set(canonicalName, entry);
     } else {
       const nameWords = normalizedName.split(" ").filter((word) => word.length > 1);
       if (nameWords.length <= textWords.length) continue;
       if (!isOrderedWordSubsequence(textWords, nameWords)) continue;
       // Thin evidence bars a name from winning, never from competing: culling it
       // here would leave a rival alone in the tier and make it look unique.
-      subsequenceHits.set(normalizedName, entry);
+      const prev = subsequenceHits.get(canonicalName);
+      if (!prev || entry.score > prev.score) subsequenceHits.set(canonicalName, entry);
       if (textWords.length / nameWords.length < MIN_SUBSEQUENCE_WORD_RATIO) {
-        thinSubsequence.add(normalizedName);
+        thinSubsequence.add(canonicalName);
       }
     }
   }
@@ -418,7 +469,8 @@ export function rankRewardCandidatesDetailed(
   const ranked: SingleItemMatchResult[] = [];
 
   for (const item of sortedItems) {
-    const normalizedName = normalizedItemName(item.name);
+    const matchKey = item._matchName || item.name;
+    const normalizedName = normalizedItemName(matchKey);
     if (!normalizedName) continue;
 
     // Disjoint score bands: exact > substring > fuzzy, so a fuzzy near-miss on a
@@ -433,7 +485,7 @@ export function rankRewardCandidatesDetailed(
       continue;
     }
 
-    const foldedName = foldedItemName(item.name);
+    const foldedName = foldedItemName(matchKey);
     if (foldedText && foldedText === foldedName) {
       // Scored just under a literal hit so the untouched spelling still wins.
       ranked.push({
@@ -543,7 +595,16 @@ export function rankRewardCandidatesDetailed(
       b.confidence - a.confidence ||
       (b.item?.name.length || 0) - (a.item?.name.length || 0),
   );
-  return survivors.slice(0, Math.max(1, limit));
+  const deduped: SingleItemMatchResult[] = [];
+  const seenCanonical = new Set<string>();
+  for (const entry of survivors) {
+    const key = entry.item?.name;
+    if (key && seenCanonical.has(key)) continue;
+    if (key) seenCanonical.add(key);
+    deduped.push(entry.item ? { ...entry, item: stripMatchAlias(entry.item) } : entry);
+    if (deduped.length >= Math.max(1, limit)) break;
+  }
+  return deduped;
 }
 
 export function matchSingleRewardTextDetailed(
@@ -587,7 +648,7 @@ function distinctEraMentions(normalized: string): Set<string> {
   const found = new Set<string>();
   for (const raw of normalized.split(" ")) {
     const word = normalizeForOcr(raw);
-    if (word === "OMNIA") {
+    if (word === "OMNIA" || word === "ОМНИА") {
       found.add("omnia");
       continue;
     }
@@ -636,7 +697,7 @@ export function detectRelicEraFromFilterLabelText(text: string): {
   let best: { era: string | null; confidence: number } = { era: null, confidence: 0 };
   for (const rawWord of normalized.split(" ")) {
     const word = normalizeForOcr(rawWord);
-    if (word === "ALL" || word === "OMNIA") {
+    if (word === "ALL" || word === "OMNIA" || word === "ВСЕ" || word === "ОМНИА") {
       return { era: "omnia", confidence: 1 };
     }
     if (word.length === 3 && word.replace(/I/g, "L") === "ALL" && best.confidence < 0.95) {
@@ -688,12 +749,18 @@ export function detectRelicEraFromTileLabelText(text: string): {
     normalized.startsWith("MESO ") ||
     normalized.startsWith("NEO ") ||
     normalized.startsWith("AXI ") ||
-    normalized.startsWith("REQUIEM ");
+    normalized.startsWith("REQUIEM ") ||
+    normalized.startsWith("ЛИТ ") ||
+    normalized.startsWith("МЕЗО ") ||
+    normalized.startsWith("НЕО ") ||
+    normalized.startsWith("АКСИ ") ||
+    normalized.startsWith("РЕКВИЕМ ") ||
+    normalized.startsWith("РЕЛИКВИЯ ");
   if (startsWithEra) {
     confidence += 0.08;
   }
 
-  if (normalized.includes(" RELIC")) {
+  if (normalized.includes(" RELIC") || normalized.includes("РЕЛИКВИЯ")) {
     confidence += 0.06;
   }
 

@@ -261,7 +261,7 @@ async function ocrRewardRegion(
 function cleanRewardOcrText(text: string): string {
   return String(text || "")
     .split(/\s+/)
-    .filter((w) => w === "&" || w.replace(/[^a-z0-9]/gi, "").length > 1)
+    .filter((w) => w === "&" || w.replace(/[^a-z0-9а-яё]/gi, "").length > 1)
     .join(" ")
     .trim();
 }
