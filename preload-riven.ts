@@ -4,6 +4,7 @@ import { onIpc } from "./ipc/preloadListeners";
 import { installOverlayContentVisibility } from "./ipc/overlayContentVisibility";
 import {
   RIVEN_OVERLAY_CLOSE,
+  RIVEN_OVERLAY_CONTENT_HEIGHT,
   RIVEN_OPEN_AUCTION,
   RIVEN_SESSION_START,
   RIVEN_INITIAL_STATS,
@@ -44,6 +45,7 @@ contextBridge.exposeInMainWorld("rivenOverlay", {
   openAuction: (auctionId: string) => ipcRenderer.send(RIVEN_OPEN_AUCTION, auctionId),
   setSimilarAuctions: (shown: boolean) => ipcRenderer.invoke(RIVEN_SET_SIMILAR_AUCTIONS, shown),
   requestRescan: () => ipcRenderer.send(RIVEN_RESCAN_REQUEST),
+  reportContentHeight: (height: number) => ipcRenderer.send(RIVEN_OVERLAY_CONTENT_HEIGHT, height),
   moveBy: (dx: number, dy: number) => ipcRenderer.send(OVERLAY_DRAG_MOVE, { dx, dy }),
   ready: () => ipcRenderer.send(OVERLAY_READY),
   getDragHint: () => ipcRenderer.invoke(OVERLAY_GET_DRAG_HINT),

@@ -789,7 +789,69 @@ function startOverlay() {
   renderStats([]);
 }
 
+let _rivenHeightFrame = 0;
+let _lastRivenContentHeight = 0;
+
+function reportRivenContentHeight() {
+  if (_rivenHeightFrame || !window.rivenOverlay?.reportContentHeight) return;
+  _rivenHeightFrame = requestAnimationFrame(() => {
+    _rivenHeightFrame = 0;
+    if (layoutEditor?.isEditing()) return;
+    const panel = el("panel");
+    if (!panel) return;
+    const panelStyle = getComputedStyle(panel);
+    let total =
+      (Number.parseFloat(panelStyle.borderTopWidth) || 0) +
+      (Number.parseFloat(panelStyle.borderBottomWidth) || 0);
+    for (const child of panel.children) {
+      if (child.classList.contains("is-hidden")) continue;
+      const style = getComputedStyle(child);
+      if (style.display === "none") continue;
+      // #stats-container has flex: 1 1 auto so measure its inner list instead of stretched box.
+      if (child.id === "stats-container") {
+        const list = el("stats-list");
+        const padY =
+          (Number.parseFloat(style.paddingTop) || 0) +
+          (Number.parseFloat(style.paddingBottom) || 0);
+        const listH = list ? list.getBoundingClientRect().height : child.scrollHeight;
+        total += listH + padY;
+      } else {
+        total += Math.max(child.getBoundingClientRect().height, child.scrollHeight || 0);
+      }
+    }
+    const height = Math.ceil(total);
+    if (height > 0 && height !== _lastRivenContentHeight) {
+      _lastRivenContentHeight = height;
+      window.rivenOverlay.reportContentHeight(height);
+    }
+  });
+}
+
 document.addEventListener("DOMContentLoaded", () => {
+  const panelEl = el("panel");
+  const rivenResizeObserver = new ResizeObserver(reportRivenContentHeight);
+  if (panelEl) {
+    for (const child of panelEl.children) rivenResizeObserver.observe(child);
+  }
+  const rivenMutationObserver = panelEl ? new MutationObserver(reportRivenContentHeight) : null;
+  if (rivenMutationObserver && panelEl) {
+    rivenMutationObserver.observe(panelEl, {
+      attributes: true,
+      attributeFilter: ["class"],
+      childList: true,
+      subtree: true,
+    });
+  }
+  void document.fonts.ready.then(reportRivenContentHeight);
+  window.addEventListener(
+    "pagehide",
+    () => {
+      rivenResizeObserver.disconnect();
+      rivenMutationObserver?.disconnect();
+      if (_rivenHeightFrame) cancelAnimationFrame(_rivenHeightFrame);
+    },
+    { once: true },
+  );
   let bootstrapped = false;
   const finishBootstrap = (loaded) => {
     if (!loaded || bootstrapped) return;

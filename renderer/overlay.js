@@ -30,21 +30,62 @@ function reportRewardContentHeight() {
   if (contentHeightFrame || !window.overlay.reportContentHeight) return;
   contentHeightFrame = requestAnimationFrame(() => {
     contentHeightFrame = 0;
-    const grid = document.getElementById("slots-grid");
-    if (rewardLayoutEditor?.isEditing() || !grid || grid.classList.contains("is-hidden")) return;
-    const cards = [...grid.querySelectorAll(".reward-slot")];
-    if (!grid.querySelector(".has-item")) return;
+    if (rewardLayoutEditor?.isEditing()) return;
     const panel = document.getElementById("panel");
+    if (!panel) return;
+    const panelStyle = getComputedStyle(panel);
+    const borderY =
+      (Number.parseFloat(panelStyle.borderTopWidth) || 0) +
+      (Number.parseFloat(panelStyle.borderBottomWidth) || 0);
+
+    let height;
+    const scanning = document.getElementById("scanning-state");
+    const errorBanner = document.getElementById("error-banner");
+    const grid = document.getElementById("slots-grid");
     const footer = document.getElementById("best-footer");
-    const height = Math.ceil(
-      Math.max(...cards.map((card) => card.getBoundingClientRect().bottom)) -
-        grid.getBoundingClientRect().top +
-        grid.scrollTop +
-        Number.parseFloat(getComputedStyle(grid).paddingBottom) +
-        (footer?.getBoundingClientRect().height || 0) +
-        Number.parseFloat(getComputedStyle(panel).borderTopWidth) +
-        Number.parseFloat(getComputedStyle(panel).borderBottomWidth),
-    );
+    const plannerGrid = document.getElementById("planner-grid");
+    const plannerHint = document.getElementById("planner-hint");
+
+    if (planner) {
+      let total = borderY;
+      for (const node of [scanning, plannerGrid, plannerHint, errorBanner]) {
+        if (!node || node.classList?.contains("is-hidden")) continue;
+        const style = getComputedStyle(node);
+        if (style.display === "none") continue;
+        const rect = node.getBoundingClientRect();
+        const natural = Math.max(rect.height, node.scrollHeight || 0);
+        if (natural > 0) total += natural;
+      }
+      height = Math.ceil(total);
+    } else if (grid && !grid.classList?.contains("is-hidden") && grid.querySelector(".has-item")) {
+      const cards = [...grid.querySelectorAll(".reward-slot")];
+      const footerH =
+        footer && !footer.classList?.contains("is-hidden")
+          ? footer.getBoundingClientRect().height || 0
+          : 0;
+      const errH =
+        errorBanner && errorBanner.classList?.contains("visible")
+          ? errorBanner.getBoundingClientRect().height || 0
+          : 0;
+      height = Math.ceil(
+        Math.max(...cards.map((card) => card.getBoundingClientRect().bottom)) -
+          grid.getBoundingClientRect().top +
+          grid.scrollTop +
+          (Number.parseFloat(getComputedStyle(grid).paddingBottom) || 0) +
+          footerH +
+          errH +
+          borderY,
+      );
+    } else {
+      let total = borderY;
+      for (const node of [scanning, errorBanner, footer]) {
+        if (!node || node.classList?.contains("is-hidden")) continue;
+        if (getComputedStyle(node).display === "none") continue;
+        total += node.getBoundingClientRect().height || 0;
+      }
+      height = Math.ceil(total);
+    }
+
     if (height > 0 && height !== lastContentHeight) {
       lastContentHeight = height;
       window.overlay.reportContentHeight(height);
@@ -1039,13 +1080,33 @@ function renderRewardPreview(state) {
 
 document.addEventListener("DOMContentLoaded", () => {
   const contentObserver = new ResizeObserver(reportRewardContentHeight);
-  contentObserver.observe(document.getElementById("slots-grid"));
-  contentObserver.observe(document.getElementById("best-footer"));
+  for (const id of [
+    "slots-grid",
+    "best-footer",
+    "planner-grid",
+    "planner-hint",
+    "scanning-state",
+    "error-banner",
+  ]) {
+    const node = document.getElementById(id);
+    if (node) contentObserver.observe(node);
+  }
+  const panelEl = document.getElementById("panel");
+  const panelMutationObserver = panelEl ? new MutationObserver(reportRewardContentHeight) : null;
+  if (panelMutationObserver && panelEl) {
+    panelMutationObserver.observe(panelEl, {
+      attributes: true,
+      attributeFilter: ["class"],
+      childList: true,
+      subtree: true,
+    });
+  }
   void document.fonts.ready.then(reportRewardContentHeight);
   window.addEventListener(
     "pagehide",
     () => {
       contentObserver.disconnect();
+      panelMutationObserver?.disconnect();
       if (contentHeightFrame) cancelAnimationFrame(contentHeightFrame);
     },
     { once: true },

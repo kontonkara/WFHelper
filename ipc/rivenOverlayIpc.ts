@@ -47,6 +47,7 @@ import {
   OVERLAY_INTERACTION_MODE,
   OVERLAY_THEME_VARS,
   RIVEN_OVERLAY_CLOSE,
+  RIVEN_OVERLAY_CONTENT_HEIGHT,
   RIVEN_OPEN_AUCTION,
   RIVEN_GRADING_INITIAL,
   RIVEN_GRADING_ROLL,
@@ -97,8 +98,9 @@ const rivenWindowBaseOptions = {
   displayMode: "primary" as const,
   windowWidth: RIVEN_CANVAS.width,
   windowHeight: RIVEN_CANVAS.height,
+  minContentHeight: 140,
   minWindowWidth: RIVEN_CANVAS.width,
-  minWindowHeight: RIVEN_CANVAS.height,
+  minWindowHeight: 140,
   topOffset: RIVEN_TOP_OFFSET,
   transparent: true,
   preloadFileName: "preload-riven.js",
@@ -887,6 +889,24 @@ export function register(): void {
     log.info("[OverlayRoute] trigger=riven-manual-rescan");
     rescanVisibleRivenCard();
   });
+
+  onAuthorized(
+    RIVEN_OVERLAY_CONTENT_HEIGHT,
+    assertRivenOverlayRendererSender,
+    (event, height: unknown) => {
+      if (typeof height !== "number" || !Number.isFinite(height) || height <= 0 || height > 10_000)
+        return;
+      const left = ctx.rivenOverlayLeftWindow;
+      if (left && !left.isDestroyed() && event.sender.id === left.webContents.id) {
+        rivenLeftWindowsController.fitOverlayContentHeight(height);
+        return;
+      }
+      const right = ctx.rivenOverlayRightWindow;
+      if (right && !right.isDestroyed() && event.sender.id === right.webContents.id) {
+        rivenRightWindowsController.fitOverlayContentHeight(height);
+      }
+    },
+  );
 
   onAuthorized(
     RIVEN_OPEN_AUCTION,

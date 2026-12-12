@@ -88,6 +88,7 @@ export const rewardWindowsController = createOverlayWindowsController({
   overlayWindowFile: OVERLAY_WINDOW_FILE,
   // fits a card whose set-part chips (30px icons) wrap to two rows + best bar
   windowHeight: REWARD_OVERLAY_CANVAS.height,
+  minContentHeight: 96,
   windowTitle: "WFHelper Relic Rewards",
   windowStateKey: "reward",
   onWindowBoundsChanged: rememberOverlayWindowBounds,
@@ -114,6 +115,7 @@ export const plannerWindowsController = createOverlayWindowsController({
   placement: "top-right",
   windowWidth: getOverlayDescriptor("planner").canvas.width,
   windowHeight: getOverlayDescriptor("planner").canvas.height,
+  minContentHeight: 96,
   fileSearch: "mode=planner",
   transparent: true,
   windowTitle: "WFHelper Relic Planner",
@@ -276,11 +278,17 @@ export function register(pushOverlayThemeVars: () => void): void {
     RELIC_REWARD_CONTENT_HEIGHT,
     assertOverlayRendererSender,
     (event, height: unknown) => {
-      const reward = ctx.overlayWindow;
-      if (!reward || reward.isDestroyed() || event.sender.id !== reward.webContents.id) return;
       if (typeof height !== "number" || !Number.isFinite(height) || height <= 0 || height > 10_000)
         return;
-      rewardWindowsController.fitOverlayContentHeight(height);
+      const reward = ctx.overlayWindow;
+      if (reward && !reward.isDestroyed() && event.sender.id === reward.webContents.id) {
+        rewardWindowsController.fitOverlayContentHeight(height);
+        return;
+      }
+      const planner = ctx.plannerOverlayWindow;
+      if (planner && !planner.isDestroyed() && event.sender.id === planner.webContents.id) {
+        plannerWindowsController.fitOverlayContentHeight(height);
+      }
     },
   );
 

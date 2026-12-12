@@ -117,6 +117,8 @@ type OverlayWindowsControllerOptions = {
   topOffset?: number;
   windowWidth?: number;
   windowHeight?: number;
+  /** Minimum logical height when auto-fitting to content; defaults to windowHeight. */
+  minContentHeight?: number;
   minWindowWidth?: number;
   minWindowHeight?: number;
   hasShadow?: boolean;
@@ -211,6 +213,7 @@ export function createOverlayWindowsController(options: OverlayWindowsController
     topOffset = OVERLAY_WINDOW_BOUNDS.topMargin,
     windowWidth = OVERLAY_WINDOW_BOUNDS.width,
     windowHeight = OVERLAY_WINDOW_BOUNDS.height,
+    minContentHeight = windowHeight,
     minWindowWidth = 760,
     minWindowHeight = 160,
     hasShadow,
@@ -518,9 +521,14 @@ export function createOverlayWindowsController(options: OverlayWindowsController
     if (storeContentHeight(pending) && reposition) positionOverlayWindow();
   }
 
+  const effectiveMinContentHeight = Math.max(
+    resizeMinHeight,
+    Math.min(windowHeight, minContentHeight),
+  );
+
   function fitOverlayContentHeight(logicalHeight: number): void {
     if (!Number.isFinite(logicalHeight) || logicalHeight <= 0 || logicalHeight > 10_000) return;
-    if (storeContentHeight(Math.max(windowHeight, Math.ceil(logicalHeight)))) {
+    if (storeContentHeight(Math.max(effectiveMinContentHeight, Math.ceil(logicalHeight)))) {
       positionOverlayWindow();
     }
   }
