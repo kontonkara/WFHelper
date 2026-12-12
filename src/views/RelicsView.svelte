@@ -1,6 +1,81 @@
 ﻿<script context="module" lang="ts">
   import { registerSections } from "../lib/layout/registry.js";
 
+  interface CachedRewardIconMaps {
+    itemDbRef: unknown;
+    wfmItemsRef: unknown;
+    rewardGameRefBySlug: Record<string, string>;
+    rewardIconBySlug: Record<string, string>;
+    rewardIconByName: Record<string, string>;
+  }
+
+  let cachedRewardIconMaps: CachedRewardIconMaps | null = null;
+
+  function resolveRewardIconMaps(
+    db: Record<string, { name?: unknown; imageUrl?: unknown } | undefined> | null | undefined,
+    wfm:
+      | Record<
+          string,
+          | {
+              url_name?: unknown;
+              gameRef?: unknown;
+              icon?: unknown;
+              thumb?: unknown;
+              item_name?: unknown;
+            }
+          | undefined
+        >
+      | null
+      | undefined,
+    addName: (map: Record<string, string>, rawName: unknown, src: unknown) => void,
+  ): CachedRewardIconMaps {
+    if (
+      cachedRewardIconMaps &&
+      cachedRewardIconMaps.itemDbRef === db &&
+      cachedRewardIconMaps.wfmItemsRef === wfm
+    ) {
+      return cachedRewardIconMaps;
+    }
+    const rewardGameRefBySlug: Record<string, string> = {};
+    const rewardIconBySlug: Record<string, string> = {};
+    const rewardIconByName: Record<string, string> = {};
+
+    for (const entry of Object.values(db || {})) {
+      addName(rewardIconByName, entry?.name, entry?.imageUrl);
+    }
+
+    for (const entry of Object.values(wfm || {})) {
+      if (!entry || typeof entry !== "object") continue;
+      const slug = typeof entry.url_name === "string" ? entry.url_name.trim().toLowerCase() : "";
+      const gameRef =
+        typeof entry.gameRef === "string" && entry.gameRef.trim().length > 0
+          ? entry.gameRef.trim()
+          : "";
+      const icon =
+        typeof entry.icon === "string" && entry.icon.trim().length > 0 ? entry.icon : null;
+      const thumb =
+        typeof entry.thumb === "string" && entry.thumb.trim().length > 0 ? entry.thumb : null;
+      const src = icon || thumb;
+
+      if (slug && gameRef && !rewardGameRefBySlug[slug]) {
+        rewardGameRefBySlug[slug] = gameRef;
+      }
+      if (src && slug && !rewardIconBySlug[slug]) {
+        rewardIconBySlug[slug] = src;
+      }
+      addName(rewardIconByName, entry.item_name, src);
+    }
+
+    cachedRewardIconMaps = {
+      itemDbRef: db,
+      wfmItemsRef: wfm,
+      rewardGameRefBySlug,
+      rewardIconBySlug,
+      rewardIconByName,
+    };
+    return cachedRewardIconMaps;
+  }
+
   registerSections("relics", [
     {
       id: "relics.filters",
@@ -56,6 +131,7 @@
   import SearchBox from "../components/SearchBox.svelte";
   import SortControl from "../components/SortControl.svelte";
   import { defaultSortDirection } from "../lib/filters.js";
+  import { createWindowedGrid } from "../lib/windowedGrid.js";
   import { foundryBuildProducts } from "../lib/inventory/foundryResources.js";
   import { buildMasteryLookup } from "../lib/masteryLookup.js";
   import { isRewardNeeded, type RewardNeedContext } from "../lib/relic/rewardNeed.js";
@@ -477,21 +553,36 @@
     return owned?.[quality] ?? 0;
   }
 
+  const previewRewardsCache = new WeakMap<RelicGroup, RelicReward[]>();
+
   function previewRewards(group: RelicGroup): RelicReward[] {
+    const cached = previewRewardsCache.get(group);
+    if (cached) return cached;
+
+    let result: RelicReward[] = [];
     const intactRewards = group.qualities.intact?.rewards || [];
     if (intactRewards.length > 0) {
-      return sortRelicRewards(intactRewards).slice(-RELIC_PREVIEW_REWARD_LIMIT);
-    }
-
-    for (const quality of RELIC_QUALITY_COLUMNS) {
-      const rewards = group.qualities[quality]?.rewards || [];
-      if (rewards.length > 0) {
-        return sortRelicRewards(rewards).slice(-RELIC_PREVIEW_REWARD_LIMIT);
+      result = sortRelicRewards(intactRewards).slice(-RELIC_PREVIEW_REWARD_LIMIT);
+    } else {
+      for (const quality of RELIC_QUALITY_COLUMNS) {
+        const rewards = group.qualities[quality]?.rewards || [];
+        if (rewards.length > 0) {
+          result = sortRelicRewards(rewards).slice(-RELIC_PREVIEW_REWARD_LIMIT);
+          break;
+        }
       }
     }
 
-    return [];
+    previewRewardsCache.set(group, result);
+    return result;
   }
+
+  const relicsGrid = createWindowedGrid();
+  $: relicsGrid.setItems(
+    groups.length,
+    `${$relicViewState.tierFilter}:${$relicViewState.ownershipMode}:${$relicViewState.vaultedMode}:${$relicViewState.sortMode}:${$relicViewState.sortDirection}`,
+  );
+  $: visibleGroups = groups.slice($relicsGrid.start, $relicsGrid.end);
 
   function rewardSlug(reward: RelicReward): string {
     return typeof reward.urlName === "string" && reward.urlName.trim().length > 0
@@ -586,40 +677,10 @@
   }
 
   $: {
-    const nextGameRefBySlug: Record<string, string> = {};
-    const nextBySlug: Record<string, string> = {};
-    const nextByName: Record<string, string> = {};
-
-    for (const entry of Object.values($itemDb || {})) {
-      addRewardIconName(nextByName, entry?.name, entry?.imageUrl);
-    }
-
-    for (const entry of Object.values($wfmItems || {})) {
-      if (!entry || typeof entry !== "object") continue;
-      const slug = typeof entry.url_name === "string" ? entry.url_name.trim().toLowerCase() : "";
-      const gameRef =
-        typeof entry.gameRef === "string" && entry.gameRef.trim().length > 0
-          ? entry.gameRef.trim()
-          : "";
-      const icon =
-        typeof entry.icon === "string" && entry.icon.trim().length > 0 ? entry.icon : null;
-      const thumb =
-        typeof entry.thumb === "string" && entry.thumb.trim().length > 0 ? entry.thumb : null;
-      const src = icon || thumb;
-
-      if (slug && gameRef && !nextGameRefBySlug[slug]) {
-        nextGameRefBySlug[slug] = gameRef;
-      }
-
-      if (src && slug && !nextBySlug[slug]) {
-        nextBySlug[slug] = src;
-      }
-
-      addRewardIconName(nextByName, entry.item_name, src);
-    }
-    rewardGameRefBySlug = nextGameRefBySlug;
-    rewardIconBySlug = nextBySlug;
-    rewardIconByName = nextByName;
+    const maps = resolveRewardIconMaps($itemDb, $wfmItems, addRewardIconName);
+    rewardGameRefBySlug = maps.rewardGameRefBySlug;
+    rewardIconBySlug = maps.rewardIconBySlug;
+    rewardIconByName = maps.rewardIconByName;
   }
 </script>
 
@@ -786,8 +847,17 @@
       {:else}
         <div
           class="grid gap-[var(--relic-grid-gap)] grid-cols-[repeat(auto-fill,minmax(min(100%,18.5rem),1fr))]"
+          use:relicsGrid.attach
         >
-          {#each groups as group (group.key)}
+          {#if $relicsGrid.topSpacer !== null}
+            <div
+              class="col-span-full"
+              style="height: {$relicsGrid.topSpacer}px"
+              aria-hidden="true"
+              data-grid-spacer
+            ></div>
+          {/if}
+          {#each visibleGroups as group (group.key)}
             {@const selectedOwned = selectedOwnedQuality(
               group,
               ownedModeSelectedQualityByGroup[group.key],
@@ -813,6 +883,14 @@
               {openRelic}
             />
           {/each}
+          {#if $relicsGrid.bottomSpacer !== null}
+            <div
+              class="col-span-full"
+              style="height: {$relicsGrid.bottomSpacer}px"
+              aria-hidden="true"
+              data-grid-spacer
+            ></div>
+          {/if}
         </div>
       {/if}
     {/if}

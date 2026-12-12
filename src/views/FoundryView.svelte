@@ -29,6 +29,7 @@
   import { activeItem } from "../stores/modals.js";
   import { formatBuildTime, formatTimeRemaining, formatNumber } from "../lib/format.js";
   import { compareSharedFilterSort, matchesSharedFilters } from "../lib/filters.js";
+  import { createWindowedGrid } from "../lib/windowedGrid.js";
   import { buildPartState, collectRecipeMaterialNames } from "../lib/craftingTree.js";
   import { buildMasteryLookup, inheritedMasteryStatus } from "../lib/masteryLookup.js";
   import { buildParsedItemFromDb } from "../lib/parsedItemFromDb.js";
@@ -118,6 +119,15 @@
   ] as Array<[SortMode, string]>;
   const nowClock = clockStore(1000);
   $: nowMs = $nowClock;
+  // Primitive counter: downstream list decoration/filtering/sorting only reruns
+  // when a build actually flips from in-progress to claimable, not every second.
+  $: claimableBuildCount = foundry.building.reduce(
+    (count, b) => count + (isFoundryBuildClaimable(b, nowMs) ? 1 : 0),
+    0,
+  );
+  function formatCountdown(endDate: Date, _tickMs: number): string {
+    return formatTimeRemaining(endDate);
+  }
 
   function commonEntryFields(item: FoundryBuildingItem | FoundryRecipeItem) {
     return {
@@ -211,19 +221,7 @@
     }
   }
 
-  $: decorated = allEntries.map((e) => ({ e, status: statusOf(e, nowMs, chainBuildable) }));
-
-  function materialKeywords(productUniqueName: string | null | undefined): string[] {
-    if (!productUniqueName) return [];
-    return collectRecipeMaterialNames(productUniqueName, $itemDb);
-  }
-
-  $: subsumedFamilies = buildSubsumedFamilySet($inventoryData, $itemDb);
-
-  $: pinnedSet = new Set($pinnedRecipes);
-  $: pinnedTotals = computePinnedTotals(allEntries, pinnedSet, (un) => ownedMap.get(un) ?? 0);
-
-  function filterableFoundryEntry(row: { e: FoundryEntry; status: ItemStatus }): {
+  interface FilterableFoundryEntry {
     name: string;
     displayName?: string;
     category: string;
@@ -236,29 +234,65 @@
     foundryState: FoundryState;
     looseComponent: boolean;
     subsumed: boolean | undefined;
-  } {
-    const db = row.e.productUniqueName ? $itemDb[row.e.productUniqueName] : null;
-    return {
-      name: row.e.name,
-      ...(row.e.displayName ? { displayName: row.e.displayName } : {}),
-      category: row.e.category,
-      keywords: materialKeywords(row.e.productUniqueName),
-      count: row.e.source === "blueprint" ? row.e.count : null,
-      time:
-        row.e.source === "building" && row.e.endDate
-          ? Math.max(row.e.endDate.getTime() - nowMs, 0)
-          : null,
-      isPrime: db?.isPrime === true || /\bprime\b/i.test(row.e.name),
-      status: masteryStateFor(row.e),
-      vaulted: db?.vaulted === true,
-      foundryState: FOUNDRY_STATE_BY_STATUS[row.status],
-      looseComponent: Boolean(db?.componentOf),
-      subsumed:
-        row.e.category === "Warframe" && isSubsumableFrame(row.e.name)
-          ? isFrameSubsumed(row.e.name, subsumedFamilies)
-          : undefined,
-    };
   }
+
+  interface DecoratedFoundryRow {
+    e: FoundryEntry;
+    status: ItemStatus;
+    filterable: FilterableFoundryEntry;
+  }
+
+  function buildDecoratedRows(
+    entries: FoundryEntry[],
+    _claimableCount: number,
+    chainSets: ReadonlySet<string>,
+    dbMap: typeof $itemDb,
+    mastery: typeof $masteryData,
+    masteryMap: ReturnType<typeof buildMasteryLookup>,
+    subsumed: Set<string>,
+  ): DecoratedFoundryRow[] {
+    const sampleNow = Date.now();
+    return entries.map((e) => {
+      const status = statusOf(e, sampleNow, chainSets);
+      const db = e.productUniqueName ? dbMap[e.productUniqueName] : null;
+      const masteryStatus: MasteryStatus | "unknown" = !mastery
+        ? "unknown"
+        : (inheritedMasteryStatus(masteryMap, dbMap, e.productUniqueName, e.name) ?? "missing");
+      const filterable: FilterableFoundryEntry = {
+        name: e.name,
+        ...(e.displayName ? { displayName: e.displayName } : {}),
+        category: e.category,
+        keywords: e.productUniqueName ? collectRecipeMaterialNames(e.productUniqueName, dbMap) : [],
+        count: e.source === "blueprint" ? e.count : null,
+        // End timestamp preserves exact monotonic ordering without ticking every second.
+        time: e.source === "building" && e.endDate ? e.endDate.getTime() : null,
+        isPrime: db?.isPrime === true || /\bprime\b/i.test(e.name),
+        status: masteryStatus,
+        vaulted: db?.vaulted === true,
+        foundryState: FOUNDRY_STATE_BY_STATUS[status],
+        looseComponent: Boolean(db?.componentOf),
+        subsumed:
+          e.category === "Warframe" && isSubsumableFrame(e.name)
+            ? isFrameSubsumed(e.name, subsumed)
+            : undefined,
+      };
+      return { e, status, filterable };
+    });
+  }
+
+  $: subsumedFamilies = buildSubsumedFamilySet($inventoryData, $itemDb);
+  $: decorated = buildDecoratedRows(
+    allEntries,
+    claimableBuildCount,
+    chainBuildable,
+    $itemDb,
+    $masteryData,
+    masteryLookup,
+    subsumedFamilies,
+  );
+
+  $: pinnedSet = new Set($pinnedRecipes);
+  $: pinnedTotals = computePinnedTotals(allEntries, pinnedSet, (un) => ownedMap.get(un) ?? 0);
 
   function passesActiveFilter(e: FoundryEntry, s: ItemStatus, activeKey: FilterKey): boolean {
     if (activeKey === "all") return true;
@@ -267,10 +301,11 @@
     return true;
   }
 
-  $: filtered = decorated.filter(({ e, status }) => {
-    if (!passesActiveFilter(e, status, $activeFilter)) return false;
-    return matchesSharedFilters(filterableFoundryEntry({ e, status }), $foundryFilters);
-  });
+  $: filtered = decorated.filter(
+    (row) =>
+      passesActiveFilter(row.e, row.status, $activeFilter) &&
+      matchesSharedFilters(row.filterable, $foundryFilters),
+  );
 
   const STATUS_RANK: Record<ItemStatus, number> = {
     claimable: 0,
@@ -284,24 +319,26 @@
   }
 
   function sortFoundryRows(
-    rows: typeof filtered,
+    rows: DecoratedFoundryRow[],
     sharedFilters: typeof $foundryFilters,
     pinned: ReadonlySet<string>,
-  ): typeof filtered {
+  ): DecoratedFoundryRow[] {
     return [...rows].sort((a, b) => {
       const pinDiff = Number(isPinnedRow(b, pinned)) - Number(isPinnedRow(a, pinned));
       if (pinDiff !== 0) return pinDiff;
       const rankDiff = STATUS_RANK[a.status] - STATUS_RANK[b.status];
       if (rankDiff !== 0) return rankDiff;
-      return compareSharedFilterSort(
-        filterableFoundryEntry(a),
-        filterableFoundryEntry(b),
-        sharedFilters,
-      );
+      return compareSharedFilterSort(a.filterable, b.filterable, sharedFilters);
     });
   }
 
   $: sorted = sortFoundryRows(filtered, $foundryFilters, pinnedSet);
+  const foundryGrid = createWindowedGrid();
+  $: foundryGrid.setItems(
+    sorted.length,
+    `${$activeFilter}:${$foundryFilters.sortBy}:${$foundryFilters.sortDirection}`,
+  );
+  $: visibleFoundryRows = sorted.slice($foundryGrid.start, $foundryGrid.end);
 
   function openItem(uniqueName: string | null): void {
     if (!uniqueName) return;
@@ -428,13 +465,21 @@
     </div>
   {/if}
 
-  <div class="grid grid-cols-[repeat(auto-fill,minmax(380px,1fr))] gap-3">
+  <div class="grid grid-cols-[repeat(auto-fill,minmax(380px,1fr))] gap-3" use:foundryGrid.attach>
     {#if sorted.length === 0}
       <div class="empty-state col-span-full" data-foundry-empty>
         <p>{$tr(decorated.length === 0 ? "foundry.noItems" : "foundry.noItemsMatch")}</p>
       </div>
     {:else}
-      {#each sorted as { e: item, status }, i (cardKey(item, i))}
+      {#if $foundryGrid.topSpacer !== null}
+        <div
+          class="col-span-full"
+          style="height: {$foundryGrid.topSpacer}px"
+          aria-hidden="true"
+          data-grid-spacer
+        ></div>
+      {/if}
+      {#each visibleFoundryRows as { e: item, status }, sliceIdx (cardKey(item, $foundryGrid.start + sliceIdx))}
         {@const ownedCount = ownedCountFor(item)}
         {@const masteryState = masteryStateFor(item)}
         {@const statusBorder =
@@ -483,7 +528,7 @@
                     class="font-display text-xs font-bold tracking-wider uppercase {statusText}"
                   >
                     {#if status === "in-progress" && item.endDate}
-                      {formatTimeRemaining(item.endDate)}
+                      {formatCountdown(item.endDate, nowMs)}
                     {:else}
                       {$tr(statusLabelKey(status))}
                     {/if}
@@ -666,6 +711,14 @@
           {/if}
         </div>
       {/each}
+      {#if $foundryGrid.bottomSpacer !== null}
+        <div
+          class="col-span-full"
+          style="height: {$foundryGrid.bottomSpacer}px"
+          aria-hidden="true"
+          data-grid-spacer
+        ></div>
+      {/if}
     {/if}
   </div>
 </section>

@@ -294,12 +294,20 @@
     inventoryValueMinPlatinum.set(minPlatinum);
   }
 
+  $: tabBaseByInternalName = new Map(tabBaseItems.map((entry) => [entry.internalName, entry]));
+  $: parsedByInventoryKey = new Map(
+    $parsedItems
+      .filter((entry) => entry.inventoryKey)
+      .map((entry) => [entry.inventoryKey as string, entry]),
+  );
+  $: parsedByInternalName = new Map($parsedItems.map((entry) => [entry.internalName, entry]));
+
   function handleItemSelect(item: InventoryViewItem): void {
     selectedInternalName = item.internalName;
     orderBookPanelOpen = true;
 
     if (!wfmItemsLoaded) return;
-    const selectedBaseItem = tabBaseItems.find((entry) => entry.internalName === item.internalName);
+    const selectedBaseItem = tabBaseByInternalName.get(item.internalName);
     if (selectedBaseItem && shouldHydrateMetrics(selectedBaseItem)) {
       trackRankedHotset(selectedBaseItem);
       hydration.enqueue([selectedBaseItem], $wfmItems, {
@@ -321,9 +329,7 @@
       return;
     }
     const cardKey = item.internalName;
-    const parsed =
-      $parsedItems.find((entry) => entry.inventoryKey === cardKey) ??
-      $parsedItems.find((entry) => entry.internalName === cardKey);
+    const parsed = parsedByInventoryKey.get(cardKey) ?? parsedByInternalName.get(cardKey);
     // Base items predate hydration - carry the slug so the modal prices by it.
     if (parsed) activeItem.set({ ...parsed, marketSlug: item.marketSlug });
   }
@@ -375,7 +381,7 @@
   function handleItemVisible(item: InventoryViewItem): void {
     // before the catalog loads, cards carry guessed slugs - don't fetch with those
     if (!wfmItemsLoaded) return;
-    const visibleBaseItem = tabBaseItems.find((entry) => entry.internalName === item.internalName);
+    const visibleBaseItem = tabBaseByInternalName.get(item.internalName);
     if (!visibleBaseItem || !shouldHydrateMetrics(visibleBaseItem)) return;
     trackRankedHotset(visibleBaseItem);
 
