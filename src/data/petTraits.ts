@@ -6,6 +6,7 @@ import data from "./petTraits.json";
 interface PetTraitName {
   en: string;
   de: string;
+  ru: string;
   zh: string;
 }
 
