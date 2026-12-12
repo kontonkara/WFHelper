@@ -1236,6 +1236,7 @@
   "market.decreaseLabel": "{label} verringern",
   "market.deleteFailed": "Löschen fehlgeschlagen: {error}",
   "market.orderSold": "Verkauft",
+  "market.statusChangeFailed": "Status auf warframe.market konnte nicht geändert werden: {error}",
   "market.orderBought": "Gekauft",
   "market.orderSoldTitle": "Ein Stück auf warframe.market als verkauft markieren",
   "market.orderSoldApplyFirst": "Erst die Änderung an Preis und Anzahl übernehmen oder verwerfen",

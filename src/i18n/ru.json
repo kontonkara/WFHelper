@@ -944,6 +944,7 @@
   "market.decreaseLabel": "Уменьшить {label}",
   "market.deleteFailed": "Ошибка удаления: {error}",
   "market.orderSold": "Продано",
+  "market.statusChangeFailed": "Не удалось обновить статус на warframe.market: {error}",
   "market.orderBought": "Куплено",
   "market.orderSoldTitle": "Отметить один как проданный на warframe.market",
   "market.orderSoldApplyFirst": "Сначала примените или отмените изменение цены и количества",

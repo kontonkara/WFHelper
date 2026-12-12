@@ -936,6 +936,7 @@
   "market.decreaseLabel": "减少{label}",
   "market.deleteFailed": "删除失败：{error}",
   "market.orderSold": "已售",
+  "market.statusChangeFailed": "无法更新 warframe.market 状态：{error}",
   "market.orderBought": "已购",
   "market.orderSoldTitle": "在 warframe.market 上将一件标记为已售",
   "market.orderSoldApplyFirst": "请先应用或撤销价格和数量的更改",

@@ -948,6 +948,7 @@
   "market.decreaseLabel": "Decrease {label}",
   "market.deleteFailed": "Delete failed: {error}",
   "market.orderSold": "Sold",
+  "market.statusChangeFailed": "Could not update warframe.market status: {error}",
   "market.orderBought": "Bought",
   "market.orderSoldTitle": "Mark one as sold on warframe.market",
   "market.orderSoldApplyFirst": "Apply or undo your price and quantity change first",

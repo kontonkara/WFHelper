@@ -53,6 +53,14 @@ describe("wfm presence helper", () => {
     expect(get(marketViewState).status).toBe("online");
   });
 
+  it("keeps the old status when main reports an error payload", async () => {
+    setMarketViewState({ status: "online" });
+    mocks.tradeInvoke.mockResolvedValue({ error: "HTTP 403" });
+
+    await expect(setWfmStatus("invisible")).resolves.toBeUndefined();
+    expect(get(marketViewState).status).toBe("online");
+  });
+
   it("applies every field of a presence read", async () => {
     mocks.invoke.mockResolvedValue({
       status: "ingame",

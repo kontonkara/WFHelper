@@ -98,7 +98,13 @@ export function extractAverageFromStatsPayload(
       continue;
     samples.set(`${time}:${rowRank ?? "none"}`, { price, volume, time });
   }
-  const reference = samples.size > 0 ? referencePrice(payload, rank, now - WINDOW_MS) : null;
+  let reference = samples.size > 0 ? referencePrice(payload, rank, now - WINDOW_MS) : null;
+  // Without a live sell-book or 90-day reference, derive a lower-median baseline
+  // from the 48h samples so a single anomalous close cannot dominate the average.
+  if (reference == null && samples.size >= 2) {
+    const sortedPrices = [...samples.values()].map((s) => s.price).sort((a, b) => a - b);
+    reference = sortedPrices[Math.floor((sortedPrices.length - 1) / 2)];
+  }
   let total = 0;
   let volume = 0;
   let timestamp = 0;

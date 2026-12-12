@@ -153,17 +153,18 @@ function _durationFor(status: WfmStatus, auto: boolean): number | null {
 }
 
 /** Send a status to WFM and record it as the one we want the account to hold. */
-async function _push(status: WfmStatus, auto = false): Promise<boolean> {
-  if (!wfmSession.getToken()) return false;
+async function _push(status: WfmStatus, auto = false): Promise<{ ok: boolean; error?: string }> {
+  if (!wfmSession.getToken()) return { ok: false, error: "Not logged in to Warframe.market." };
   try {
     const result = await wfmSession.setStatus(status, _durationFor(status, auto));
     _status = status;
     _trackDeadline(result.statusUntil);
     _emit();
-    return true;
+    return { ok: true };
   } catch (err) {
-    log.warn(`[WFMPresence] Failed to set status ${status}:`, normalizeErrorMessage(err));
-    return false;
+    const message = normalizeErrorMessage(err);
+    log.warn(`[WFMPresence] Failed to set status ${status}:`, message);
+    return { ok: false, error: message };
   }
 }
 
@@ -198,7 +199,7 @@ async function _applyOverride(): Promise<void> {
     if (!previous) _preOverrideStatus = _status === "ingame" ? null : _status;
     _override = "auto";
     log.info("[WFMPresence] Warframe running - setting status to ingame");
-    _settlePush(await _push("ingame", true), previous);
+    _settlePush((await _push("ingame", true)).ok, previous);
     return;
   }
 
@@ -208,7 +209,7 @@ async function _applyOverride(): Promise<void> {
     if (!previous) _preOverrideStatus = _status;
     _override = "away";
     log.info("[WFMPresence] Away - setting status to invisible");
-    _settlePush(await _push("invisible"), previous);
+    _settlePush((await _push("invisible")).ok, previous);
     return;
   }
 
@@ -216,7 +217,7 @@ async function _applyOverride(): Promise<void> {
   const restore = _preOverrideStatus ?? "invisible";
   _override = null;
   log.info(`[WFMPresence] ${previous} status ended - restoring status to ${restore}`);
-  const restored = await _push(restore);
+  const restored = (await _push(restore)).ok;
   if (restored) _preOverrideStatus = null;
   _settlePush(restored, previous);
 }
@@ -346,12 +347,13 @@ export function applyServerStatus(payload: unknown): void {
  * on the next game-state or idle edge. */
 export async function setManualStatus(status: WfmStatus): Promise<void> {
   const hadOverride = _override !== null;
+  _clearPushRetry();
   _override = null;
   _preOverrideStatus = null;
   _awayArmed = false;
   if (hadOverride) writeOverride();
-  const applied = await _push(status);
-  if (!applied) throw new Error("Not logged in to Warframe.market.");
+  const result = await _push(status);
+  if (!result.ok) throw new Error(result.error || "Not logged in to Warframe.market.");
 }
 
 /** Warframe started or stopped. Edge-triggered by the main-process status poll. */

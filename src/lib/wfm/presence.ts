@@ -1,8 +1,10 @@
 import { get } from "svelte/store";
 
+import { tr } from "../i18n.js";
 import { invoke, tradeInvoke } from "../ipc.js";
 import { log } from "../log.js";
 import { marketViewState, setMarketViewState } from "../../stores/market.js";
+import { addToast } from "../../stores/toasts.js";
 import type { WfmStatus } from "../../types/market.js";
 
 /** Manual presence pick. Shared so the Market tab and the titlebar pill cannot
@@ -10,7 +12,15 @@ import type { WfmStatus } from "../../types/market.js";
 export async function setWfmStatus(status: WfmStatus): Promise<void> {
   if (status === get(marketViewState).status) return;
   try {
-    await tradeInvoke("wfmSetStatus", status);
+    const result = (await tradeInvoke("wfmSetStatus", status)) as { error?: string } | undefined;
+    if (result && typeof result === "object" && typeof result.error === "string" && result.error) {
+      log.error("[Market] setStatus failed:", result.error);
+      addToast({
+        level: "error",
+        message: get(tr)("market.statusChangeFailed", { error: result.error }),
+      });
+      return;
+    }
     // Main broadcasts the authoritative state (hold expiry) right after.
     setMarketViewState({ status, statusAutoActive: false, statusAwayActive: false });
   } catch (error) {
