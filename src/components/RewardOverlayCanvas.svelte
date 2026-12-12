@@ -206,6 +206,13 @@
           style:height={`${canvas.height}px`}
           style:transform={`scale(${scale})`}
         ></iframe>
+        <div
+          class="pointer-events-none absolute inset-0"
+          style="background-image: linear-gradient(to right, rgba(255,255,255,0.06) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.06) 1px, transparent 1px); background-size: {Math.max(
+            8,
+            16 * scale,
+          )}px {Math.max(8, 16 * scale)}px;"
+        ></div>
       </div>
     </div>
   {:else}

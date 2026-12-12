@@ -14,6 +14,11 @@
   import type { MessageKey } from "../../lib/i18n.js";
   import { invoke } from "../../lib/ipc.js";
   import { SETUP_OVERLAY_BG_URLS } from "../../lib/assetUrls.js";
+  import {
+    snapOverlayPlacement,
+    type PlacementRect,
+    type SnapGuide,
+  } from "../../lib/overlaySnap.js";
   import RewardOverlayEditor from "../RewardOverlayEditor.svelte";
 
   interface Props {
@@ -32,7 +37,11 @@
 
   // The preview maps directly to the primary display work area, so dummy panel
   // positions can be saved for the real overlays.
-  type PlacementRect = { x: number; y: number; width: number; height: number };
+  const GRID_STEPS = [16, 24, 32, 48] as const;
+  let gridEnabled = $state(true);
+  let snapEnabled = $state(true);
+  let gridStep = $state<number>(24);
+  let activeGuides = $state<SnapGuide[]>([]);
 
   const overlayPlacementSteps: Array<{
     key: "reward" | "planner" | "riven" | "arbiSummary" | "tradeNotification";
@@ -166,13 +175,28 @@
   function onDummyPointerMove(event: PointerEvent): void {
     if (!dragging || event.pointerId !== dragging.pointerId) return;
     if (!placementPos || previewScale <= 0) return;
-    const p = placementPos[dragging.key];
+    const key = dragging.key;
+    const p = placementPos[key];
+    const siblings = placementStep.dummies
+      .filter((other) => other !== key)
+      .map((other) => placementPos![other]);
+    const rawRect = {
+      ...p,
+      x: (event.clientX - dragging.offsetX) / previewScale,
+      y: (event.clientY - dragging.offsetY) / previewScale,
+    };
+    const snapped = snapOverlayPlacement(rawRect, placementArea, {
+      gridStep,
+      snapEnabled: snapEnabled && !event.altKey,
+      siblings,
+    });
+    activeGuides = snapped.guides;
     placementPos = {
       ...placementPos,
-      [dragging.key]: clampToArea({
+      [key]: clampToArea({
         ...p,
-        x: (event.clientX - dragging.offsetX) / previewScale,
-        y: (event.clientY - dragging.offsetY) / previewScale,
+        x: snapped.x,
+        y: snapped.y,
       }),
     };
   }
@@ -181,6 +205,7 @@
     if (!dragging || event.pointerId !== dragging.pointerId) return;
     const key = dragging.key;
     dragging = null;
+    activeGuides = [];
     if (!placementPos) return;
     const p = placementPos[key];
     invoke("saveOverlayPlacement", key, {
@@ -246,6 +271,35 @@
         class="absolute inset-0 h-full w-full select-none object-cover opacity-80"
       />
       <div class="absolute inset-0 bg-bg-deep/20"></div>
+      {#if gridEnabled && previewScale > 0}
+        {@const stepPx = Math.max(4, gridStep * previewScale)}
+        <div
+          data-placement-grid
+          class="pointer-events-none absolute inset-0"
+          style="background-image: linear-gradient(to right, rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.08) 1px, transparent 1px); background-size: {stepPx}px {stepPx}px;"
+        ></div>
+        <div
+          class="pointer-events-none absolute top-0 bottom-0 left-1/2 w-px -translate-x-1/2 border-l border-dashed border-accent/35"
+        ></div>
+        <div
+          class="pointer-events-none absolute right-0 left-0 top-1/2 h-px -translate-y-1/2 border-t border-dashed border-accent/35"
+        ></div>
+      {/if}
+      {#if previewScale > 0}
+        {#each activeGuides as guide, idx (`${guide.axis}-${guide.pos}-${idx}`)}
+          {#if guide.axis === "x"}
+            <div
+              class="pointer-events-none absolute top-0 bottom-0 z-20 w-px bg-accent"
+              style="left: {guide.pos * previewScale}px;"
+            ></div>
+          {:else}
+            <div
+              class="pointer-events-none absolute right-0 left-0 z-20 h-px bg-accent"
+              style="top: {guide.pos * previewScale}px;"
+            ></div>
+          {/if}
+        {/each}
+      {/if}
       {#if placementPos && previewScale > 0}
         {#each placementStep.dummies as key (placementStep.key + "-" + key)}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -261,7 +315,10 @@
             onpointerdown={(e) => onDummyPointerDown(key, e)}
             onpointermove={onDummyPointerMove}
             onpointerup={onDummyPointerUp}
-            onpointercancel={() => (dragging = null)}
+            onpointercancel={() => {
+              dragging = null;
+              activeGuides = [];
+            }}
           >
             <div
               class="flex items-center justify-between gap-2 border-b border-border bg-bg-surface/90 px-2 py-1"
@@ -270,7 +327,9 @@
                 >{$tr(dummyLabelKeys[key])}</span
               >
               <span class="shrink-0 text-[9px] uppercase tracking-wider text-text-muted"
-                >{$tr("setup.overlay.dragMe")}</span
+                >{dragging?.key === key
+                  ? `${Math.round(placementPos[key].x)}, ${Math.round(placementPos[key].y)}`
+                  : $tr("setup.overlay.dragMe")}</span
               >
             </div>
             <div class="min-h-0 flex-1 p-1.5 opacity-80">
@@ -364,6 +423,30 @@
           {$tr("setup.overlay.saveFailed")}
         </p>
       {/if}
+      <div class="mt-2.5 flex flex-wrap items-center gap-3 text-xs text-text-secondary">
+        <label class="flex cursor-pointer items-center gap-1.5 select-none">
+          <input type="checkbox" bind:checked={gridEnabled} style="accent-color: var(--accent);" />
+          <span>{$tr("setup.overlay.gridToggle")}</span>
+        </label>
+        <label class="flex cursor-pointer items-center gap-1.5 select-none">
+          <input type="checkbox" bind:checked={snapEnabled} style="accent-color: var(--accent);" />
+          <span>{$tr("setup.overlay.snapToggle")}</span>
+        </label>
+        {#if gridEnabled || snapEnabled}
+          <select
+            class="rounded border border-border bg-bg-deep px-1.5 py-0.5 text-xs text-text-primary"
+            bind:value={gridStep}
+            aria-label={$tr("setup.overlay.gridToggle")}
+          >
+            {#each GRID_STEPS as step (step)}
+              <option value={step}>{step}px</option>
+            {/each}
+          </select>
+          {#if snapEnabled}
+            <span class="text-text-muted">{$tr("setup.overlay.gridHint")}</span>
+          {/if}
+        {/if}
+      </div>
       {#if stepScalable}
         <div class="mt-2.5 flex items-center gap-3">
           <span class="shrink-0 text-xs text-text-muted">{$tr("setup.overlay.sizeLabel")}</span>
