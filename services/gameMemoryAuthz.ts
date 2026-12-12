@@ -6,11 +6,15 @@ import { withScope } from "./logger";
 const log = withScope("gameMemory");
 
 const ACCOUNT_ID_MARKERS = [Buffer.from("?accountId="), Buffer.from("&accountId=")] as const;
+const LOGIN_JSON_ID_MARKER = Buffer.from('"id":"');
+const LOGIN_JSON_NONCE_MARKER = Buffer.from('"Nonce":');
+const LOGIN_JSON_WINDOW_BYTES = 2048;
 const CHUNK = 16 * 1024 * 1024;
-// An auth string is <70 bytes; overlap chunks so a match can't split across them.
-const OVERLAP = 256;
+// Keep both URL auth strings and login JSON id/Nonce pairs whole across chunk boundaries.
+const OVERLAP = 4096;
 const ACCOUNT_ID_LEN = 24; // DE account ids are 24-hex Mongo ObjectIds
 const NONCE_SEP = "&nonce=";
+const MIN_NONCE_DIGITS = 5;
 const MAX_NONCE_DIGITS = 24;
 // start-end perms offset dev inode [pathname]
 const MAPS_LINE = /^([0-9a-f]+)-([0-9a-f]+) (\S{4}) \S+ \S+ +\S+(?:\s+(.*))?$/;
@@ -69,6 +73,40 @@ function parseAuthzCandidate(view: Buffer, at: number, markerLength: number): Au
   return { authz: `?accountId=${accountId.toLowerCase()}&nonce=${nonce}`, rejection: null };
 }
 
+function scanBufferForLoginJsonAuthz(view: Buffer, counts: Map<string, number>): void {
+  let idx = 0;
+  while ((idx = view.indexOf(LOGIN_JSON_ID_MARKER, idx)) !== -1) {
+    const idStart = idx + LOGIN_JSON_ID_MARKER.length;
+    const idEnd = idStart + ACCOUNT_ID_LEN;
+    if (idEnd < view.length && view[idEnd] === 0x22) {
+      const accountId = view.toString("latin1", idStart, idEnd);
+      if (/^[0-9a-f]{24}$/i.test(accountId)) {
+        const windowEnd = Math.min(view.length, idEnd + LOGIN_JSON_WINDOW_BYTES);
+        const nonceIdx = view.indexOf(LOGIN_JSON_NONCE_MARKER, idEnd);
+        if (nonceIdx !== -1 && nonceIdx < windowEnd) {
+          let p = nonceIdx + LOGIN_JSON_NONCE_MARKER.length;
+          while (p < windowEnd && (view[p] === 0x20 || view[p] === 0x22)) p++;
+          let nonce = "";
+          while (p < windowEnd && nonce.length < MAX_NONCE_DIGITS) {
+            const c = view[p];
+            if (c < 0x30 || c > 0x39) break;
+            nonce += String.fromCharCode(c);
+            p++;
+          }
+          if (
+            nonce.length >= MIN_NONCE_DIGITS &&
+            !(p < windowEnd && view[p] >= 0x30 && view[p] <= 0x39)
+          ) {
+            const authz = `?accountId=${accountId.toLowerCase()}&nonce=${nonce}`;
+            counts.set(authz, (counts.get(authz) ?? 0) + 1);
+          }
+        }
+      }
+    }
+    idx += LOGIN_JSON_ID_MARKER.length;
+  }
+}
+
 function tally(
   result: AuthzParseResult,
   diagnostics: AuthzScanDiagnostics | undefined,
@@ -94,6 +132,7 @@ export function scanBufferForAuthz(
   view: Buffer,
   counts: Map<string, number>,
   diagnostics?: AuthzScanDiagnostics,
+  fallbackCounts?: Map<string, number>,
 ): number {
   let markerHits = 0;
   for (const marker of ACCOUNT_ID_MARKERS) {
@@ -107,6 +146,7 @@ export function scanBufferForAuthz(
       idx += marker.length;
     }
   }
+  if (fallbackCounts) scanBufferForLoginJsonAuthz(view, fallbackCounts);
   return markerHits;
 }
 
@@ -179,7 +219,11 @@ interface LinuxMemoryScan {
 
 // The auth string is built at runtime, so it only ever lives in private writable
 // memory. Reading /dev/ or special mappings faults the driver and stalls the game.
-export function scannableRegionFromMapsLine(line: string, widen = false): ScannableRegion | null {
+export function scannableRegionFromMapsLine(
+  line: string,
+  widen = false,
+  fileBackedOnly = false,
+): ScannableRegion | null {
   const m = line.match(MAPS_LINE);
   if (!m) return null;
   const perms = m[3];
@@ -188,6 +232,7 @@ export function scannableRegionFromMapsLine(line: string, widen = false): Scanna
   if (path.startsWith("/dev/")) return null;
   if (path.startsWith("[vvar") || path === "[vdso]" || path === "[vsyscall]") return null;
   if (!widen && path !== "") return null;
+  if (fileBackedOnly && path === "") return null;
   const start = parseInt(m[1], 16);
   const end = parseInt(m[2], 16);
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end <= start) return null;
@@ -195,10 +240,24 @@ export function scannableRegionFromMapsLine(line: string, widen = false): Scanna
   return { start, end };
 }
 
-function* scannableRegions(lines: string[], widen: boolean): Generator<ScannableRegion> {
+function* scannableRegions(
+  lines: string[],
+  widen: boolean,
+  fileBackedOnly = false,
+): Generator<ScannableRegion> {
   for (const line of lines) {
-    const region = scannableRegionFromMapsLine(line, widen);
+    const region = scannableRegionFromMapsLine(line, widen, fileBackedOnly);
     if (region) yield region;
+  }
+}
+
+function readProcessVmRssKb(pid: string): number {
+  try {
+    const status = fs.readFileSync(`/proc/${pid}/status`, "utf8");
+    const m = /^VmRSS:\s+(\d+)\s+kB$/m.exec(status);
+    return m ? Number(m[1]) : 0;
+  } catch {
+    return 0;
   }
 }
 
@@ -209,18 +268,25 @@ function findWarframePid(): number | null {
   } catch {
     return null;
   }
+  let bestPid: number | null = null;
+  let bestRss = -1;
   for (const e of entries) {
     if (!/^\d+$/.test(e)) continue;
     try {
-      // comm truncates to 15 chars, but still contains "warframe".
-      if (fs.readFileSync(`/proc/${e}/comm`, "utf8").toLowerCase().includes("warframe")) {
-        return Number(e);
+      // Match only Warframe.x64* (comm truncates to 15 chars) so unrelated scripts
+      // containing "warframe" or zombie processes with 0 RSS cannot shadow the game.
+      const comm = fs.readFileSync(`/proc/${e}/comm`, "utf8").trim().toLowerCase();
+      if (!comm.startsWith("warframe.x64")) continue;
+      const rss = readProcessVmRssKb(e);
+      if (rss > bestRss) {
+        bestRss = rss;
+        bestPid = Number(e);
       }
     } catch {
       // process exited between readdir and read
     }
   }
-  return null;
+  return bestPid;
 }
 
 interface AuthzResult {
@@ -252,8 +318,8 @@ export async function scanGameMemoryLinux(visitor: MemoryScanVisitor): Promise<L
   let maps: string[] = [];
   let widened = false;
 
-  const scanPass = async (lines: string[], widen: boolean) => {
-    for (const region of scannableRegions(lines, widen)) {
+  const scanPass = async (lines: string[], widen: boolean, fileBackedOnly = false) => {
+    for (const region of scannableRegions(lines, widen, fileBackedOnly)) {
       regions += 1;
       for (let addr = region.start; addr < region.end; addr += CHUNK - OVERLAP) {
         const len = Math.min(CHUNK, region.end - addr);
@@ -290,7 +356,7 @@ export async function scanGameMemoryLinux(visitor: MemoryScanVisitor): Promise<L
     if (visitor.wantsWiderScan?.()) {
       log.info("No match in anonymous memory - widening to private file-backed regions");
       widened = true;
-      await scanPass(maps, true);
+      await scanPass(maps, true, true);
     }
     await visitor.finish?.(reader);
   } finally {
@@ -303,18 +369,20 @@ export async function scanGameMemoryLinux(visitor: MemoryScanVisitor): Promise<L
 // Async + chunked so the ~GBs of committed memory never block the main thread.
 export async function readGameAuthz(): Promise<AuthzResult> {
   const counts = new Map<string, number>();
+  const jsonCounts = new Map<string, number>();
   const diagnostics = createAuthzScanDiagnostics();
   let markerHits = 0;
   const scan = await scanGameMemoryLinux({
     chunk: (view) => {
-      markerHits += scanBufferForAuthz(view, counts, diagnostics);
+      markerHits += scanBufferForAuthz(view, counts, diagnostics, jsonCounts);
     },
-    wantsWiderScan: () => counts.size === 0,
+    wantsWiderScan: () => counts.size === 0 && jsonCounts.size === 0,
   });
   if (scan.failure) return { authz: null, reason: scan.failure };
 
+  const activeCounts = counts.size > 0 ? counts : jsonCounts;
   const scanned = `${scan.regions} regions, ${Math.round(scan.bytes / (1024 * 1024))} MB`;
-  if (counts.size === 0) {
+  if (activeCounts.size === 0) {
     // Same breakdown the Windows scan reports: markers with no usable string
     // means the shape changed, no markers at all means we looked in the wrong place.
     log.warn(
@@ -323,13 +391,13 @@ export async function readGameAuthz(): Promise<AuthzResult> {
     );
     return { authz: null, reason: "crumbs-not-found" };
   }
-  const { authz, hits, ambiguous } = bestAuthz(counts);
+  const { authz, hits, ambiguous } = bestAuthz(activeCounts);
   if (ambiguous) {
     log.warn(`Multiple auth matches share the highest frequency (${hits}) - refusing all`);
     return { authz: null, reason: "crumbs-ambiguous" };
   }
-  if (counts.size > 1)
-    log.warn(`Multiple distinct auth matches (${counts.size}) - using the most frequent`);
+  if (activeCounts.size > 1)
+    log.warn(`Multiple distinct auth matches (${activeCounts.size}) - using the most frequent`);
   log.info(`Auth match found ${hits}x (scanned ${scanned})`);
   return { authz, reason: `ok-${hits}x` };
 }

@@ -9,6 +9,7 @@ import type { FoundryData, ItemDbEntry, MasteryData } from "../types/inventory.j
 interface RowLike {
   name: string;
   internalName?: string;
+  inventoryGroup?: string;
   parentMastered?: boolean;
   parentOwned?: boolean;
   parentClaimable?: boolean;
@@ -155,7 +156,9 @@ export function attachPartMasteryFlags<T extends RowLike>(
 ): T[] {
   return rows.map((row) => {
     const { component, ...flags } = resolve(row);
-    const verdict = component && row.internalName ? verdicts?.get(row.internalName) : undefined;
+    const eligibleForSpare = component || row.inventoryGroup === "arcanes";
+    const verdict =
+      eligibleForSpare && row.internalName ? verdicts?.get(row.internalName) : undefined;
     if (
       flags.parentMastered === undefined &&
       flags.parentClaimable === undefined &&

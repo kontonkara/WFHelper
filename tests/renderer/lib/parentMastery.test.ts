@@ -263,12 +263,34 @@ describe("attachPartMasteryFlags", () => {
     expect(forma).toBe(rows[2]);
   });
 
-  it("leaves spare unset on rows that are not build components", () => {
+  it("leaves spare unset on rows that are not build components or arcanes", () => {
     const withForma: Row[] = [{ name: "Forma", internalName: "/W/Forma" }];
     const verdicts = new Map<string, SafetyVerdict>([
       ["/W/Forma", { total: 9, reserved: 1, safe: 8, reservations: [] }],
     ]);
     const [forma] = attachPartMasteryFlags(withForma, resolve, verdicts);
     expect(forma.spare).toBeUndefined();
+  });
+
+  it("applies the spares verdict to arcane rows", () => {
+    const arcanes: Array<Row & { inventoryGroup: string }> = [
+      {
+        name: "Primary Deadhead (R0)",
+        internalName: "/Arcanes/PrimaryDeadhead:0",
+        inventoryGroup: "arcanes",
+      },
+      {
+        name: "Primary Deadhead (R5)",
+        internalName: "/Arcanes/PrimaryDeadhead:5",
+        inventoryGroup: "arcanes",
+      },
+    ];
+    const verdicts = new Map<string, SafetyVerdict>([
+      ["/Arcanes/PrimaryDeadhead:0", { total: 3, reserved: 0, safe: 3, reservations: [] }],
+      ["/Arcanes/PrimaryDeadhead:5", { total: 1, reserved: 1, safe: 0, reservations: [] }],
+    ]);
+    const [r0, r5] = attachPartMasteryFlags(arcanes, resolve, verdicts);
+    expect(r0.spare).toBe(true);
+    expect(r5.spare).toBe(false);
   });
 });

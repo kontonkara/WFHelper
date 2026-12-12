@@ -15,10 +15,34 @@ const MAX_READ_LOOPS_PER_TICK = 8;
 // Require recent growth so a stale Proton log cannot suppress file polling.
 const ACTIVE_WINDOW_MS = 30_000;
 
-export function resolveProtonLogPath(): string {
+const PROTON_LOG_PREFIX = `steam-${WARFRAME_STEAM_APP_ID}`;
+const PROTON_LOG_RE = new RegExp(`^steam-${WARFRAME_STEAM_APP_ID}(?:-.+)?\\.log$`);
+const PATH_RESCAN_INTERVAL_MS = 2_000;
+
+export function resolveProtonLogPath(homeDir = os.homedir()): string {
   const override = process.env.WFHELPER_PROTON_LOG?.trim();
   if (override) return override;
-  return path.join(os.homedir(), `steam-${WARFRAME_STEAM_APP_ID}.log`);
+  const fallback = path.join(homeDir, `${PROTON_LOG_PREFIX}.log`);
+  try {
+    let bestPath: string | null = null;
+    let bestMtime = -1;
+    for (const entry of fs.readdirSync(homeDir)) {
+      if (!PROTON_LOG_RE.test(entry)) continue;
+      const full = path.join(homeDir, entry);
+      try {
+        const stat = fs.statSync(full);
+        if (stat.isFile() && stat.mtimeMs > bestMtime) {
+          bestMtime = stat.mtimeMs;
+          bestPath = full;
+        }
+      } catch {
+        // file disappeared between readdir and stat
+      }
+    }
+    return bestPath ?? fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 // Support both modern warn:seh and legacy trace:debugstr escaped payloads.
@@ -125,6 +149,9 @@ export function parseWineDebugstr(raw: string): ParsedDebugstr | null {
 
 /** Treat truncation as a fresh session and ignore an existing stale file on attach. */
 export class ProtonLogTail {
+  private logPath: string;
+  private readonly resolvePath: (() => string) | null;
+  private lastPathCheckAt = 0;
   private offset = 0;
   private remainder = "";
   private fd: number | null = null;
@@ -133,9 +160,17 @@ export class ProtonLogTail {
   private readonly buffer = Buffer.alloc(MAX_READ_BYTES);
 
   constructor(
-    private readonly logPath: string,
+    logPathOrResolver: string | (() => string),
     private readonly onLine: (raw: string) => void,
-  ) {}
+  ) {
+    if (typeof logPathOrResolver === "function") {
+      this.resolvePath = logPathOrResolver;
+      this.logPath = logPathOrResolver();
+    } else {
+      this.resolvePath = null;
+      this.logPath = logPathOrResolver;
+    }
+  }
 
   /** True while the log grew recently - the liveness signal for isActive. */
   isFresh(now: number): boolean {
@@ -143,6 +178,18 @@ export class ProtonLogTail {
   }
 
   poll(now = Date.now()): void {
+    if (this.resolvePath && now - this.lastPathCheckAt >= PATH_RESCAN_INTERVAL_MS) {
+      this.lastPathCheckAt = now;
+      const nextPath = this.resolvePath();
+      if (nextPath !== this.logPath) {
+        log.info("[ProtonLog] switching tail to", nextPath);
+        this.closeFd();
+        this.logPath = nextPath;
+        this.offset = 0;
+        this.remainder = "";
+        this.state = "tailing";
+      }
+    }
     let size: number;
     try {
       size = fs.statSync(this.logPath).size;
@@ -233,7 +280,7 @@ export function startProtonDebugstrMonitor(onLine: (line: string) => void): void
 
   const logPath = resolveProtonLogPath();
   const gate = new DebugLineGate();
-  tail = new ProtonLogTail(logPath, (raw) => {
+  tail = new ProtonLogTail(resolveProtonLogPath, (raw) => {
     const parsed = parseWineDebugstr(raw);
     if (!parsed) return;
     // Wine cuts long messages (trade dialog blobs and Cyrillic dialogs whose

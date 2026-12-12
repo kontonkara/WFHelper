@@ -17,11 +17,24 @@ async function outputFromGameBounds(): Promise<string | null> {
   if (rects.length < 2) return null;
   const bounds = await getWarframeWindowBoundsLinux();
   if (!bounds) return null;
+
+  // XWayland coordinate flattening can report a fullscreen window at (0, 0) with
+  // the game monitor's resolution; prefer a unique exact size match first.
+  const sizeMatches = rects.filter(
+    (rect) => rect.width === bounds.width && rect.height === bounds.height,
+  );
+  if (sizeMatches.length === 1) return sizeMatches[0].name;
+
   const x = bounds.x + bounds.width / 2;
   const y = bounds.y + bounds.height / 2;
-  const hit = rects.find(
-    (rect) => x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height,
-  );
+  const pool = sizeMatches.length > 1 ? sizeMatches : rects;
+  const hit =
+    pool.find(
+      (rect) => x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height,
+    ) ??
+    rects.find(
+      (rect) => x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height,
+    );
   return hit?.name ?? null;
 }
 

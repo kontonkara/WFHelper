@@ -99,8 +99,8 @@ const PAGE_GUARD = 0x100;
 const MBI_SIZE = 48;
 const USER_ADDRESS_CEILING = 0x7fffffff0000n;
 const CHUNK = 4 * 1024 * 1024;
-// Keeps an auth string or an inventory anchor whole across a chunk boundary.
-const OVERLAP = 256;
+// Keeps an auth string, login JSON pair or inventory anchor whole across a chunk boundary.
+const OVERLAP = 4096;
 const PAGE_SIZE = 4096;
 // x64 PSAPI_WORKING_SET_EX_INFORMATION: VirtualAddress@0, attributes@8 with bit 0 = Valid.
 const WS_ENTRY_SIZE = 16;

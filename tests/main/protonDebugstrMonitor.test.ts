@@ -18,7 +18,28 @@ describe("resolveProtonLogPath", () => {
 
   it("defaults to steam-230410.log in the home directory", () => {
     delete process.env.WFHELPER_PROTON_LOG;
-    expect(resolveProtonLogPath()).toBe(path.join(os.homedir(), "steam-230410.log"));
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "proton-home-"));
+    try {
+      expect(resolveProtonLogPath(tmpHome)).toBe(path.join(tmpHome, "steam-230410.log"));
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it("picks the newest version-suffixed steam-230410 log when present", () => {
+    delete process.env.WFHELPER_PROTON_LOG;
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "proton-home-"));
+    try {
+      const older = path.join(tmpHome, "steam-230410.log");
+      const newer = path.join(tmpHome, "steam-230410-cachyos-11.0-native.log");
+      fs.writeFileSync(older, "old\n");
+      fs.utimesSync(older, 1000, 1000);
+      fs.writeFileSync(newer, "new\n");
+      fs.utimesSync(newer, 2000, 2000);
+      expect(resolveProtonLogPath(tmpHome)).toBe(newer);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
   });
 
   it("honors the WFHELPER_PROTON_LOG override", () => {
