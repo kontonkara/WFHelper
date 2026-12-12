@@ -232,10 +232,31 @@ function isFormaReward(name: unknown): boolean {
   return typeof name === "string" && stripQuantityPrefix(name) === "Forma Blueprint";
 }
 
+let _cachedEnrichInventory: InventoryData | null = null;
+let _cachedEnrichMaps: {
+  ownedCounts: Map<string, number>;
+  pending: Set<string>;
+  masteredMap: ReturnType<typeof masteredByKey>;
+} | null = null;
+
+function getEnrichMaps(inventoryData: InventoryData) {
+  if (inventoryData && _cachedEnrichInventory === inventoryData && _cachedEnrichMaps) {
+    return _cachedEnrichMaps;
+  }
+  const maps = {
+    ownedCounts: buildOwnedCounts(inventoryData),
+    pending: buildPendingBlueprints(inventoryData),
+    masteredMap: masteredByKey(inventoryData),
+  };
+  if (inventoryData) {
+    _cachedEnrichInventory = inventoryData;
+    _cachedEnrichMaps = maps;
+  }
+  return maps;
+}
+
 function enrichRewardItems(items: unknown[], inventoryData: InventoryData): unknown[] {
-  const ownedCounts = buildOwnedCounts(inventoryData);
-  const pending = buildPendingBlueprints(inventoryData);
-  const masteredMap = masteredByKey(inventoryData);
+  const { ownedCounts, pending, masteredMap } = getEnrichMaps(inventoryData);
 
   return items.map((rawItem) => {
     if (!rawItem || typeof rawItem !== "object") return rawItem;
@@ -373,18 +394,18 @@ export function createOverlayScanController(options: OverlayScanControllerOption
     // for every attempt, including ones whose frame showed no bars.
     let countedCards = 0;
 
+    // Resolve UI scale once per scan burst rather than re-reading EE.cfg on every retry.
+    const warframeUiScale =
+      (ctx.overlaySettings.warframeUiScaleAuto !== false ? resolveWarframeUiScale() : null) ??
+      (Number(ctx.overlaySettings.warframeUiScale) || REFERENCE_WARFRAME_UI_SCALE);
+
     while (attempts < SCAN_MAX_ATTEMPTS && Date.now() - startedAt < SCAN_RETRY_WINDOW_MS) {
       attempts += 1;
 
       let result: RewardScanResult | null | undefined;
       try {
         result = await rewardScanner.scanRewardsDetailed(null, {
-          // Read from EE.cfg each attempt so a mid-session slider change in the
-          // game applies immediately; the settings slider is the fallback and
-          // becomes authoritative when the user turns auto-detection off.
-          warframeUiScale:
-            (ctx.overlaySettings.warframeUiScaleAuto !== false ? resolveWarframeUiScale() : null) ??
-            (Number(ctx.overlaySettings.warframeUiScale) || REFERENCE_WARFRAME_UI_SCALE),
+          warframeUiScale,
         });
       } catch (err) {
         log.error(`[Trigger] scan attempt ${attempts} failed:`, normalizeErrorMessage(err));

@@ -372,9 +372,55 @@ function anyProcessCommLinux(matches: (comm: string) => boolean): boolean | null
   return false;
 }
 
+let _lastWarframePidLinux: string | null = null;
+let _lastLinuxProcessSample: { running: boolean | null; at: number } | null = null;
+
 /** Proton exposes Warframe as a regular, truncated /proc comm entry. */
-function isWarframeProcessRunningLinux(): boolean | null {
-  return anyProcessCommLinux(isWarframeProcessName);
+function isWarframeProcessRunningLinux(force = false): boolean | null {
+  const now = Date.now();
+  if (
+    !force &&
+    _lastLinuxProcessSample &&
+    now - _lastLinuxProcessSample.at < WARFRAME_PROCESS_SAMPLE_TTL_MS
+  ) {
+    return _lastLinuxProcessSample.running;
+  }
+
+  // Fast path: verify the last known Warframe PID in a single /proc read before scanning /proc.
+  if (_lastWarframePidLinux) {
+    try {
+      const comm = fs.readFileSync(`/proc/${_lastWarframePidLinux}/comm`, "utf8");
+      if (isWarframeProcessName(comm)) {
+        _lastLinuxProcessSample = { running: true, at: now };
+        return true;
+      }
+    } catch {
+      // PID exited; fall through to full scan.
+    }
+    _lastWarframePidLinux = null;
+  }
+
+  let running: boolean | null = false;
+  try {
+    for (const entry of fs.readdirSync("/proc")) {
+      if (!/^\d+$/.test(entry)) continue;
+      try {
+        if (isWarframeProcessName(fs.readFileSync(`/proc/${entry}/comm`, "utf8"))) {
+          _lastWarframePidLinux = entry;
+          running = true;
+          break;
+        }
+      } catch {
+        // process exited mid-scan
+      }
+    }
+  } catch (err) {
+    log.warn("[WarframeStatus] /proc scan failed:", normalizeErrorMessage(err));
+    running = null;
+  }
+
+  _lastLinuxProcessSample = { running, at: now };
+  return running;
 }
 
 // comm is cut to 15 characters, so xwayland-satellite reads as this.
@@ -545,8 +591,11 @@ function presenceFromSample(sampled: boolean | null): boolean {
   return sampled;
 }
 
-async function collectStatusLinux(needBounds: boolean): Promise<WarframeStatus> {
-  const processRunning = presenceFromSample(isWarframeProcessRunningLinux());
+async function collectStatusLinux(
+  needBounds: boolean,
+  forceProcessScan: boolean,
+): Promise<WarframeStatus> {
+  const processRunning = presenceFromSample(isWarframeProcessRunningLinux(forceProcessScan));
   // The bounds probe asks X11 and then the compositor, so pollers that only
   // read isFocused skip it.
   const focusedWindowBounds =
@@ -568,7 +617,7 @@ async function collectStatus(
   needBounds: boolean,
   forceProcessScan: boolean,
 ): Promise<WarframeStatus> {
-  if (process.platform === "linux") return collectStatusLinux(needBounds);
+  if (process.platform === "linux") return collectStatusLinux(needBounds, forceProcessScan);
 
   const [sampledRunning, foregroundWindow] = await Promise.all([
     getWarframeProcessState(forceProcessScan),

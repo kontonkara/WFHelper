@@ -169,25 +169,38 @@ export async function recognizeRewardStripOnnx(stripPng: Buffer): Promise<Reward
     if (srcW < 8 || srcH < 8) return null;
 
     const targetW = ocrStripTargetWidth(srcW);
-    const { data: gray, info } = await sharp(stripPng)
+    const { data: rgb, info } = await sharp(stripPng)
       .resize({ width: targetW, kernel: "lanczos3" })
-      .grayscale()
       .removeAlpha()
-      .normalise()
       .raw()
       .toBuffer({ resolveWithObject: true });
+
+    // Derive normalized luminance directly from the single RGB decode.
+    const pixelCount = info.width * info.height;
+    const gray = new Uint8Array(pixelCount);
+    let minLuma = 255;
+    let maxLuma = 0;
+    for (let i = 0; i < pixelCount; i++) {
+      const off = i * 3;
+      const luma = (77 * rgb[off] + 150 * rgb[off + 1] + 29 * rgb[off + 2]) >> 8;
+      gray[i] = luma;
+      if (luma < minLuma) minLuma = luma;
+      if (luma > maxLuma) maxLuma = luma;
+    }
+    const span = maxLuma - minLuma;
+    if (span > 0 && (minLuma > 0 || maxLuma < 255)) {
+      const scale = 255 / span;
+      for (let i = 0; i < pixelCount; i++) {
+        gray[i] = Math.round((gray[i] - minLuma) * scale);
+      }
+    }
+
     const threshold = otsuThreshold(gray);
-    const mono = new Uint8Array(gray.length);
-    for (let i = 0; i < gray.length; i++) mono[i] = gray[i] >= threshold ? 0 : 255;
+    const mono = new Uint8Array(pixelCount);
+    for (let i = 0; i < pixelCount; i++) mono[i] = gray[i] >= threshold ? 0 : 255;
 
     const segments = splitStripRows(mono, info.width, info.height);
     if (segments.length === 0) return null;
-
-    const rgb: Buffer = await sharp(stripPng)
-      .resize({ width: targetW, kernel: "lanczos3" })
-      .removeAlpha()
-      .raw()
-      .toBuffer();
 
     const crops: RgbCrop[] = [];
     const cropBoxes: Array<{ x: number; y: number; width: number; height: number }> = [];

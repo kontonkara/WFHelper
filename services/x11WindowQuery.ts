@@ -75,14 +75,28 @@ function loadBindings(): X11Bindings | null {
   }
 }
 
+function resolveAtom(
+  x11: X11Bindings,
+  display: unknown,
+  atomName: string,
+  atomCache: Map<string, number>,
+): number {
+  const cached = atomCache.get(atomName);
+  if (cached !== undefined) return cached;
+  const atom = Number(x11.XInternAtom(display, atomName, 1));
+  atomCache.set(atomName, atom);
+  return atom;
+}
+
 // Property text, up to 1024 items; NULs separate WM_CLASS's two strings.
 function readTextProperty(
   x11: X11Bindings,
   display: unknown,
   window: number,
   atomName: string,
+  atomCache: Map<string, number>,
 ): string {
-  const atom = Number(x11.XInternAtom(display, atomName, 1));
+  const atom = resolveAtom(x11, display, atomName, atomCache);
   if (!atom) return "";
 
   const actualType = [0];
@@ -188,8 +202,9 @@ function readWindowIdProperty(
   display: unknown,
   window: number,
   atomName: string,
+  atomCache: Map<string, number>,
 ): number | null {
-  const atom = Number(x11.XInternAtom(display, atomName, 1));
+  const atom = resolveAtom(x11, display, atomName, atomCache);
   if (!atom) return null;
 
   const actualType = [0];
@@ -230,13 +245,18 @@ export interface X11WindowNames {
   wmClass: string;
 }
 
-function readWindowNames(x11: X11Bindings, display: unknown, window: number): X11WindowNames {
+function readWindowNames(
+  x11: X11Bindings,
+  display: unknown,
+  window: number,
+  atomCache: Map<string, number>,
+): X11WindowNames {
   try {
     return {
       title:
-        readTextProperty(x11, display, window, "_NET_WM_NAME") ||
+        readTextProperty(x11, display, window, "_NET_WM_NAME", atomCache) ||
         readLegacyName(x11, display, window),
-      wmClass: readTextProperty(x11, display, window, "WM_CLASS"),
+      wmClass: readTextProperty(x11, display, window, "WM_CLASS", atomCache),
     };
   } catch {
     // A window can disappear between the tree walk and this call.
@@ -256,12 +276,13 @@ export function isActiveWindowMatching(
     display = x11.XOpenDisplay(null);
     if (!display) return null;
 
+    const atomCache = new Map<string, number>();
     const root = Number(x11.XDefaultRootWindow(display));
-    const active = readWindowIdProperty(x11, display, root, "_NET_ACTIVE_WINDOW");
+    const active = readWindowIdProperty(x11, display, root, "_NET_ACTIVE_WINDOW", atomCache);
     if (active === null) return null;
     // 0 = focus sits on a non-X client (native wayland window) or nowhere.
     if (active === 0) return false;
-    return matches(readWindowNames(x11, display, active));
+    return matches(readWindowNames(x11, display, active, atomCache));
   } catch (err) {
     log.warn("[X11] focus query failed:", normalizeErrorMessage(err));
     return null;
@@ -287,6 +308,7 @@ export function findWindowBoundsMatching(
     display = x11.XOpenDisplay(null);
     if (!display) return null;
 
+    const atomCache = new Map<string, number>();
     const root = Number(x11.XDefaultRootWindow(display));
     let best: X11WindowBounds | null = null;
     let visited = 0;
@@ -299,7 +321,7 @@ export function findWindowBoundsMatching(
         next.push(...childrenOf(x11, display, window));
         if (window === root) continue;
 
-        if (!matches(readWindowNames(x11, display, window))) continue;
+        if (!matches(readWindowNames(x11, display, window, atomCache))) continue;
         const bounds = readWindowBounds(x11, display, root, window);
         if (!bounds || bounds.width < minEdgePx || bounds.height < minEdgePx) continue;
         if (!best || bounds.width * bounds.height > best.width * best.height) best = bounds;

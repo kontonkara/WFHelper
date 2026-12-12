@@ -320,8 +320,8 @@ body {
   border: 2px solid color-mix(in oklab, var(--accent) 22%, transparent);
   border-top-color: var(--accent);
   border-radius: 50%;
-  /* steps(): ~9 repaints/s - "Waiting for roll" keeps this up for minutes. */
-  animation: spin 0.85s steps(8) infinite;
+  /* steps(): ~5 repaints/s - "Waiting for roll" keeps this up for minutes. */
+  animation: spin 1.6s steps(8) infinite;
   flex-shrink: 0;
 }
 

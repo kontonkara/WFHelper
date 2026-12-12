@@ -860,7 +860,7 @@ function warmPlannerOverlay(): void {
 
 async function syncOverlayHotkeyGate(): Promise<void> {
   try {
-    const { isOpen } = await warframeStatus.getStatus();
+    const { isOpen } = await warframeStatus.getStatus({ needBounds: false });
     if (isOpen === _hotkeyGameActive) return;
     _hotkeyGameActive = isOpen;
     overlayIpc.setOverlayHotkeysActive(isOpen);

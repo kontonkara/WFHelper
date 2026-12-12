@@ -28,7 +28,6 @@ body {
     transparent
   );
   border: 1px solid var(--border-strong, rgba(212, 168, 67, 0.4));
-  backdrop-filter: blur(12px);
   opacity: 1;
   transform: translateX(0);
   transition:

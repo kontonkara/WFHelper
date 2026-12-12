@@ -55,7 +55,6 @@ body {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  backdrop-filter: blur(8px);
 }
 
 #header {

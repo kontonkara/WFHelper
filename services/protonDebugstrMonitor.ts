@@ -109,6 +109,7 @@ function unescapeWide(esc: string): string {
 
 /** Extract the OutputDebugString payload from a wine trace line, or null. */
 export function parseWineDebugstr(raw: string): ParsedDebugstr | null {
+  if (!raw.includes("OutputDebugString")) return null;
   const m = DEBUGSTR_OPEN_RE.exec(raw);
   if (!m) return null;
   const open = m.index + m[0].length;

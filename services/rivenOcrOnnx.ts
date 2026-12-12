@@ -364,7 +364,7 @@ async function extractAndUpscaleCrops(
 
   const sharp = loadSharp();
 
-  const rawCrops: RgbCrop[] = [];
+  const validRects: Array<{ cx1: number; cy1: number; cw: number; ch: number }> = [];
   for (const box of boxes) {
     const cy1 = Math.max(0, box.y1 - padY);
     const cy2 = Math.min(H, box.y2 + padY);
@@ -374,37 +374,40 @@ async function extractAndUpscaleCrops(
     const ch = cy2 - cy1;
 
     if (cw < 20 || ch < 5 || ch > MAX_STAT_CROP_HEIGHT) continue;
-
-    const cropBuf: Buffer = await sharp(rgbaBuf, { raw: { width: W, height: H, channels: 4 } })
-      .extract({ left: cx1, top: cy1, width: cw, height: ch })
-      .removeAlpha()
-      .raw()
-      .toBuffer();
-
-    rawCrops.push({ data: cropBuf, width: cw, height: ch });
+    validRects.push({ cx1, cy1, cw, ch });
   }
 
-  if (rawCrops.length === 0) return [];
+  if (validRects.length === 0) return [];
+
+  const rawCrops: RgbCrop[] = await Promise.all(
+    validRects.map(async ({ cx1, cy1, cw, ch }) => {
+      const cropBuf: Buffer = await sharp(rgbaBuf, { raw: { width: W, height: H, channels: 4 } })
+        .extract({ left: cx1, top: cy1, width: cw, height: ch })
+        .removeAlpha()
+        .raw()
+        .toBuffer();
+      return { data: cropBuf, width: cw, height: ch };
+    }),
+  );
 
   // Uniform integer upscale
   const maxW = Math.max(...rawCrops.map((c) => c.width));
   if (maxW >= MIN_OCR_WIDTH) return rawCrops;
 
   const scaleFactor = Math.ceil(MIN_OCR_WIDTH / maxW);
-  const upscaled: RgbCrop[] = [];
-  for (const crop of rawCrops) {
-    const newW = Math.min(6000, crop.width * scaleFactor);
-    const newH = Math.min(6000, crop.height * scaleFactor);
-    const resized: Buffer = await sharp(crop.data, {
-      raw: { width: crop.width, height: crop.height, channels: 3 },
-    })
-      .resize(newW, newH, { kernel: "linear" })
-      .raw()
-      .toBuffer();
-    upscaled.push({ data: resized, width: newW, height: newH });
-  }
-
-  return upscaled;
+  return Promise.all(
+    rawCrops.map(async (crop) => {
+      const newW = Math.min(6000, crop.width * scaleFactor);
+      const newH = Math.min(6000, crop.height * scaleFactor);
+      const resized: Buffer = await sharp(crop.data, {
+        raw: { width: crop.width, height: crop.height, channels: 3 },
+      })
+        .resize(newW, newH, { kernel: "linear" })
+        .raw()
+        .toBuffer();
+      return { data: resized, width: newW, height: newH };
+    }),
+  );
 }
 
 /** Per-line OCR result with confidence score. */
@@ -588,17 +591,21 @@ async function recognizeChunk(
   const batchData = new Float32Array(batchSize * 3 * imgH * imgW);
   // Float32Array is zero-initialized (0.0 padding, matching Python np.zeros)
 
-  for (let i = 0; i < crops.length; i++) {
-    const crop = crops[i];
-    const resizedW = Math.min(imgW, Math.ceil(imgH * (crop.width / crop.height)));
+  const resizedCrops = await Promise.all(
+    crops.map(async (crop) => {
+      const resizedW = Math.min(imgW, Math.ceil(imgH * (crop.width / crop.height)));
+      const resizedBuf: Buffer = await sharp(crop.data, {
+        raw: { width: crop.width, height: crop.height, channels: 3 },
+      })
+        .resize(resizedW, imgH, { kernel: "linear" })
+        .raw()
+        .toBuffer();
+      return { resizedBuf, resizedW };
+    }),
+  );
 
-    const resizedBuf: Buffer = await sharp(crop.data, {
-      raw: { width: crop.width, height: crop.height, channels: 3 },
-    })
-      .resize(resizedW, imgH, { kernel: "linear" })
-      .raw()
-      .toBuffer();
-
+  for (let i = 0; i < resizedCrops.length; i++) {
+    const { resizedBuf, resizedW } = resizedCrops[i];
     // Write into batch in CHW format, RGB, normalized to [-1, 1]
     const batchOffset = i * 3 * imgH * imgW;
     for (let y = 0; y < imgH; y++) {

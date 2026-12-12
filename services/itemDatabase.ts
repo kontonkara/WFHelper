@@ -36,22 +36,44 @@ const ICON_MIRROR_BASE_URL = (
 const IMAGE_LOG_CATEGORY_LIMIT = 5;
 const IMAGE_LOG_SAMPLE_LIMIT = 5;
 
+const ICON_MIRROR_HOSTNAME = (() => {
+  try {
+    return new URL(ICON_MIRROR_BASE_URL).hostname;
+  } catch {
+    return "";
+  }
+})();
+const MAX_ICON_MIRROR_CACHE = 25_000;
+const iconMirrorUrlCache = new Map<string, string | null>();
+
 export function toIconMirrorUrl(sourceUrl: string | null | undefined): string | null {
   const trimmed = typeof sourceUrl === "string" ? sourceUrl.trim() : "";
   if (!trimmed) return null;
 
+  const mirrorDisabled = process.env.WFHELPER_ICON_MIRROR_DISABLED === "1";
+  const cacheKey = mirrorDisabled ? `0:${trimmed}` : `1:${trimmed}`;
+  const cached = iconMirrorUrlCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  let result: string | null = null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    if (process.env.WFHELPER_ICON_MIRROR_DISABLED === "1") return trimmed;
-    if (parsed.hostname === new URL(ICON_MIRROR_BASE_URL).hostname) return trimmed;
-
-    const ext = path.extname(parsed.pathname).toLowerCase();
-    const hash = crypto.createHash("sha256").update(trimmed).digest("hex").slice(0, 24);
-    return `${ICON_MIRROR_BASE_URL}/icons/${hash}${ext && ext.length <= 8 ? ext : ".png"}`;
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      if (mirrorDisabled || (ICON_MIRROR_HOSTNAME && parsed.hostname === ICON_MIRROR_HOSTNAME)) {
+        result = trimmed;
+      } else {
+        const ext = path.extname(parsed.pathname).toLowerCase();
+        const hash = crypto.createHash("sha256").update(trimmed).digest("hex").slice(0, 24);
+        result = `${ICON_MIRROR_BASE_URL}/icons/${hash}${ext && ext.length <= 8 ? ext : ".png"}`;
+      }
+    }
   } catch {
-    return null;
+    result = null;
   }
+
+  if (iconMirrorUrlCache.size >= MAX_ICON_MIRROR_CACHE) iconMirrorUrlCache.clear();
+  iconMirrorUrlCache.set(cacheKey, result);
+  return result;
 }
 
 function buildWfcdImageUrl(imageName: string | null | undefined): string | null {
