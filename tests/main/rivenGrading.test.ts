@@ -214,16 +214,16 @@ describe("rivenData", () => {
     });
 
     it("resolves a Duviri melee name to the Tenno weapon, not the Drifter twin", () => {
-      expect(rivenData.getWeaponDisposition("Sampotes")).toBe(1);
-      expect(rivenData.getWeaponDisposition("Syam")).toBe(0.75);
-      expect(rivenData.getWeaponDisposition("Edun")).toBe(1.15);
-      expect(rivenData.getWeaponDisposition("Argo & Vel")).toBe(1.15);
-      expect(rivenData.getWeaponDisposition("Sun & Moon")).toBe(0.8);
-      expect(rivenData.getWeaponDisposition("Azothane")).toBe(1.1);
+      expect(rivenData.getWeaponDisposition("Sampotes")).toBe(1.2);
+      expect(rivenData.getWeaponDisposition("Syam")).toBe(1.2);
+      expect(rivenData.getWeaponDisposition("Edun")).toBe(1.2);
+      expect(rivenData.getWeaponDisposition("Argo & Vel")).toBe(1.2);
+      expect(rivenData.getWeaponDisposition("Sun & Moon")).toBe(1.2);
+      expect(rivenData.getWeaponDisposition("Azothane")).toBe(1.2);
     });
 
     it("lists no Drifter disposition among a Duviri weapon's family variants", () => {
-      expect(rivenData.getFamilyVariants("Edun")).toEqual([{ name: "Edun", disposition: 1.15 }]);
+      expect(rivenData.getFamilyVariants("Edun")).toEqual([{ name: "Edun", disposition: 1.2 }]);
     });
   });
 
@@ -265,10 +265,10 @@ describe("rivenData", () => {
 
     it("lists a kitgun chamber under its own name only", () => {
       expect(rivenData.getFamilyVariants("Tombfinger")).toEqual([
-        { name: "Tombfinger", disposition: 0.85 },
+        { name: "Tombfinger", disposition: 1.2 },
       ]);
       expect(rivenData.getFamilyVariants("Rattleguts")).toEqual([
-        { name: "Rattleguts", disposition: 1 },
+        { name: "Rattleguts", disposition: 1.2 },
       ]);
     });
 
@@ -296,9 +296,9 @@ describe("rivenData", () => {
 
     it("grades a shotgun riven the rifle pool called impossible", () => {
       const graded = gradeRiven("Kuva Drakgoon", [
-        { name: "Reload Speed", positive: true, value: 78.1 },
-        { name: "Multishot", positive: true, value: 181.6 },
-        { name: "Status Duration", positive: false, value: 52.3 },
+        { name: "Reload Speed", positive: true, value: 72.1 },
+        { name: "Multishot", positive: true, value: 167.6 },
+        { name: "Status Duration", positive: false, value: 48.3 },
       ]);
       expect(graded).not.toBeNull();
       for (const stat of graded!.stats) {
@@ -494,10 +494,10 @@ describe("gradeRiven", () => {
 
   it("grades a Duviri melee card against the Tenno disposition", () => {
     const result = gradeRiven("Edun", [
-      { name: "Melee Damage", positive: true, value: 177.6 },
-      { name: "Critical Damage", positive: true, value: 101.3 },
-      { name: "Attack Speed", positive: true, value: 56.8 },
-      { name: "Impact", positive: false, value: 101.2 },
+      { name: "Melee Damage", positive: true, value: 185.3 },
+      { name: "Critical Damage", positive: true, value: 105.7 },
+      { name: "Attack Speed", positive: true, value: 59.3 },
+      { name: "Impact", positive: false, value: 105.6 },
     ]);
     expect(result).not.toBeNull();
     for (const stat of result!.stats) {
@@ -560,9 +560,9 @@ describe("gradeRiven", () => {
 
   it("grades shotgun stats against shotgun bases (Boar Critacan regression)", () => {
     const result = gradeRiven("Boar", [
-      { name: "Multishot", positive: true, value: 199.3 },
-      { name: "Critical Chance", positive: true, value: 163.6 },
-      { name: "Slash", positive: false, value: 75.9 },
+      { name: "Multishot", positive: true, value: 177.2 },
+      { name: "Critical Chance", positive: true, value: 145.4 },
+      { name: "Slash", positive: false, value: 67.5 },
     ]);
     expect(result).not.toBeNull();
     for (const stat of result!.stats) {
@@ -577,10 +577,10 @@ describe("gradeRiven", () => {
 
   it("grades the linked Boar Prime card against its exact disposition", () => {
     const result = gradeRiven("Boar Prime", [
-      { name: "Critical Damage", positive: true, value: 109.9 },
-      { name: "Damage", positive: true, value: 202.5 },
-      { name: "Critical Chance", positive: true, value: 124 },
-      { name: "Impact", positive: false, value: 121 },
+      { name: "Critical Damage", positive: true, value: 98.4 },
+      { name: "Damage", positive: true, value: 181.3 },
+      { name: "Critical Chance", positive: true, value: 111 },
+      { name: "Impact", positive: false, value: 108.4 },
     ]);
 
     expect(result?.stats.map((stat) => stat.grade)).toEqual(["B-", "B-", "S", "B"]);
@@ -600,12 +600,12 @@ describe("gradeRiven", () => {
 
 describe("kitgun rolls", () => {
   it("grades a chamber roll against the chamber's own disposition", () => {
-    expect(rivenData.getWeaponDisposition("Tombfinger")).toBe(0.85);
+    expect(rivenData.getWeaponDisposition("Tombfinger")).toBe(1.2);
     const result = gradeRiven("Tombfinger", [
-      { name: "Critical Damage", positive: true, value: 66.4 },
-      { name: "Multishot", positive: true, value: 86.4 },
-      { name: "Critical Chance", positive: true, value: 115.6 },
-      { name: "Zoom", positive: false, value: 51.1 },
+      { name: "Critical Damage", positive: true, value: 93.7 },
+      { name: "Multishot", positive: true, value: 122 },
+      { name: "Critical Chance", positive: true, value: 163.2 },
+      { name: "Zoom", positive: false, value: 72.1 },
     ]);
     const grades = Object.fromEntries((result?.stats ?? []).map((s) => [s.name, s.grade]));
     expect(grades).toEqual({
@@ -781,10 +781,10 @@ describe("x-multiplier faction damage", () => {
     const at = (value: number) =>
       gradeRiven("Proboscis Cernos", [
         { name: "Damage to Infested", positive: true, value, multiplier: true },
-        { name: "Projectile Speed", positive: true, value: 77.2 },
+        { name: "Projectile Speed", positive: true, value: 105 },
       ])!.stats.find((s) => s.name === "Damage to Infested")!.rollFloat;
 
-    expect(at(1.4)).toBeGreaterThan(at(1.36));
+    expect(at(1.56)).toBeGreaterThan(at(1.5));
   });
 });
 
@@ -796,10 +796,10 @@ describe("unranked cards", () => {
     { name: "Impact", positive: false, value: 12.2 },
   ];
   const UNRANKED_OBEX = [
-    { name: "Range", positive: true, value: 0.3 },
-    { name: "Electricity", positive: true, value: 11.4 },
-    { name: "Status Chance", positive: true, value: 13.2 },
-    { name: "Impact", positive: false, value: 12.9 },
+    { name: "Range", positive: true, value: 0.25 },
+    { name: "Electricity", positive: true, value: 10.1 },
+    { name: "Status Chance", positive: true, value: 11.7 },
+    { name: "Impact", positive: false, value: 11.5 },
   ];
   const UNRANKED_PANTHERA = [
     { name: "Zoom", positive: true, value: 10.1 },
@@ -831,10 +831,10 @@ describe("unranked cards", () => {
 
   it("grades an unranked Verglas, a sentinel weapon, on the rifle pool", () => {
     const result = gradeRiven("Verglas", [
-      { name: "Critical Damage", positive: true, value: 16.4 },
-      { name: "Damage", positive: true, value: 23.9 },
-      { name: "Critical Chance", positive: true, value: 18.5 },
-      { name: "Damage to Infested", positive: false, value: 0.95, multiplier: true },
+      { name: "Critical Damage", positive: true, value: 15.1 },
+      { name: "Damage", positive: true, value: 22.1 },
+      { name: "Critical Chance", positive: true, value: 17.5 },
+      { name: "Damage to Infested", positive: false, value: 0.955, multiplier: true },
     ]);
 
     expect(result).not.toBeNull();
@@ -878,9 +878,9 @@ describe("a stated rank", () => {
   // A rank-0 Boar roll as warframe.market lists it - 228 of the 500 live Boar
   // auctions are unranked, and their values are a ninth of the rank-8 card.
   const RANK_0_BOAR = [
-    { name: "Critical Chance", positive: true, value: 17.2 },
-    { name: "Multishot", positive: true, value: 22.6 },
-    { name: "Ammo Maximum", positive: false, value: 7.2 },
+    { name: "Critical Chance", positive: true, value: 14.2 },
+    { name: "Multishot", positive: true, value: 18.7 },
+    { name: "Ammo Maximum", positive: false, value: 6 },
   ];
   const RANK_8_BOAR = RANK_0_BOAR.map((stat) => ({
     ...stat,

@@ -168,9 +168,9 @@ describe("grade-riven-contracts payload validation", () => {
 
 describe("grade-riven-contracts rank", () => {
   const RANK_0 = [
-    { name: "critical_damage", positive: true, value: 10 },
-    { name: "multishot", positive: true, value: 13 },
-    { name: "zoom", positive: false, value: -3.5 },
+    { name: "critical_damage", positive: true, value: 14.5 },
+    { name: "multishot", positive: true, value: 19 },
+    { name: "zoom", positive: false, value: -5.4 },
   ];
   const RANK_8 = RANK_0.map((stat) => ({ ...stat, value: stat.value * 9 }));
 
@@ -274,7 +274,7 @@ describe("grade-riven-contracts grading", () => {
 
   it("reads faction damage as the listed multiplier, not as a percentage", async () => {
     const [result] = await grade([
-      contract("Akstiletto", [{ name: "damage_vs_corpus", positive: true, value: 1.45 }]),
+      contract("Akstiletto", [{ name: "damage_vs_corpus", positive: true, value: 1.54 }]),
     ]);
 
     expect(result).not.toBeNull();

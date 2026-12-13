@@ -20,8 +20,8 @@ importers:
         specifier: 1.0.2
         version: 1.0.2
       '@wfcd/items':
-        specifier: ^1.1276.6
-        version: 1.1276.6(warframe-worldstate-data@3.7.1)
+        specifier: ^1.1276.58
+        version: 1.1276.58(warframe-worldstate-data@3.7.1)
       chokidar:
         specifier: ^4.0.0
         version: 4.0.3
@@ -50,8 +50,8 @@ importers:
         specifier: ^0.35.4
         version: 0.35.4(@types/node@26.1.2)
       warframe-public-export-plus:
-        specifier: ^0.6.8
-        version: 0.6.8
+        specifier: ^0.6.14
+        version: 0.6.14
       ws:
         specifier: ^8.21.0
         version: 8.21.0
@@ -1343,14 +1343,15 @@ packages:
   '@vitest/utils@4.1.10':
     resolution: {integrity: sha512-fy9am/HWxbaGt/Sawrp90vt6Y6jQwf1RX77cz3uwoJwJVMli/e1IEwRPnMNJ7vKfPTwo0diXifkpPvwH9v7nGA==}
 
-  '@wfcd/items@1.1276.6':
-    resolution: {integrity: sha512-5n46+C8AxV0MA9OeKcgHQnPCA223KNxhHJVAy2p2+HcuFrOjfKAASKMfT0HVw1LtpT6GJLW61c1THhXpwFwfcw==}
+  '@wfcd/items@1.1276.58':
+    resolution: {integrity: sha512-VtPtD4sVUQRO4Yl5bv/cvtyYln+jo5BMXzs8cTShzHOg+9GaG5Wch1BI1Y+9QDk5MHjmT8FcXC9tvnFYZbCYXQ==}
     peerDependencies:
       warframe-worldstate-data: ^3.0.0
 
   '@xmldom/xmldom@0.8.13':
     resolution: {integrity: sha512-KRYzxepc14G/CEpEGc3Yn+JKaAeT63smlDr+vjB8jRfgTBBI9wRj/nkQEO+ucV8p8I9bfKLWp37uHgFrbntPvw==}
     engines: {node: '>=10.0.0'}
+    deprecated: this version has critical issues, please update to the latest version
 
   abbrev@4.0.0:
     resolution: {integrity: sha512-a1wflyaL0tHtJSmLSOVybYhy22vRih4eduhhrkcjgrWGnRfrZtovJ2FRjxuTtkkj47O/baf0R86QU5OuYpz8fA==}
@@ -3092,8 +3093,8 @@ packages:
     resolution: {integrity: sha512-3hu+tD8YzSLGuFYtPRb48vdhKMi0KQV5sn+uWr8+7dMEq/2G/dtLrdDinkLjqq5TIbIBjYJ4Ax/n3YiaW7QM8A==}
     engines: {node: 20 || >=22}
 
-  warframe-public-export-plus@0.6.8:
-    resolution: {integrity: sha512-5f6Yeplc9eXm7WhBHuFhA+HTimeZ7AncQvfVE1lGRMua2SUtPMkyGCA02kaxKdrsCq+GWJYCblMCmulCbndkpQ==}
+  warframe-public-export-plus@0.6.14:
+    resolution: {integrity: sha512-mQvJV+Scanuq6J38mU+lczAFSS4+J2gih310enOrrVlUK5HrNNf5pyeYNNHoG7LwhhQIIAbNCxFmVVv+cMG/UA==}
 
   warframe-worldstate-data@3.7.1:
     resolution: {integrity: sha512-Jz65/kbChucG+WpPolEhSVGr4US9s1EgrInADYG++B/daEND0wo1Q9YCaZIcXim+0OIuszPH/uQpONsqyqUk3Q==}
@@ -4146,7 +4147,7 @@ snapshots:
       convert-source-map: 2.0.0
       tinyrainbow: 3.1.1
 
-  '@wfcd/items@1.1276.6(warframe-worldstate-data@3.7.1)':
+  '@wfcd/items@1.1276.58(warframe-worldstate-data@3.7.1)':
     dependencies:
       warframe-worldstate-data: 3.7.1
 
@@ -5957,7 +5958,7 @@ snapshots:
 
   walk-up-path@4.0.0: {}
 
-  warframe-public-export-plus@0.6.8: {}
+  warframe-public-export-plus@0.6.14: {}
 
   warframe-worldstate-data@3.7.1: {}
 
