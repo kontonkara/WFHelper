@@ -10,14 +10,14 @@ export interface SnapGuide {
   pos: number;
 }
 
-export interface SnapPlacementOptions {
+interface SnapPlacementOptions {
   gridStep: number;
   snapEnabled: boolean;
   siblings?: readonly PlacementRect[];
   threshold?: number;
 }
 
-export interface SnapPlacementResult {
+interface SnapPlacementResult {
   x: number;
   y: number;
   guides: SnapGuide[];
