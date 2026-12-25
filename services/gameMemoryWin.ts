@@ -100,7 +100,7 @@ const MBI_SIZE = 48;
 const USER_ADDRESS_CEILING = 0x7fffffff0000n;
 const CHUNK = 4 * 1024 * 1024;
 // Keeps an auth string, login JSON pair or inventory anchor whole across a chunk boundary.
-const OVERLAP = 4096;
+const OVERLAP = 8192;
 const PAGE_SIZE = 4096;
 // x64 PSAPI_WORKING_SET_EX_INFORMATION: VirtualAddress@0, attributes@8 with bit 0 = Valid.
 const WS_ENTRY_SIZE = 16;
@@ -361,12 +361,13 @@ export async function scanGameMemoryWin(
 
 export async function readGameAuthzWin(apiOverride?: Win32): Promise<AuthzResult> {
   const counts = new Map<string, number>();
+  const jsonCounts = new Map<string, number>();
   const diagnostics = createAuthzScanDiagnostics();
   let markerHits = 0;
   const scan = await scanGameMemoryWin(
     {
       chunk: (view) => {
-        markerHits += scanBufferForAuthz(view, counts, diagnostics);
+        markerHits += scanBufferForAuthz(view, counts, diagnostics, jsonCounts);
       },
     },
     isReadableRegion,
@@ -374,7 +375,8 @@ export async function readGameAuthzWin(apiOverride?: Win32): Promise<AuthzResult
   );
   if (scan.failure) return { authz: null, reason: scan.failure };
 
-  if (counts.size === 0) {
+  const activeCounts = counts.size > 0 ? counts : jsonCounts;
+  if (activeCounts.size === 0) {
     const gib = (scan.bytes / (1024 * 1024 * 1024)).toFixed(1);
     log.warn(
       `No valid auth matches: markers=${markerHits}, ` +
@@ -384,13 +386,13 @@ export async function readGameAuthzWin(apiOverride?: Win32): Promise<AuthzResult
     );
     return { authz: null, reason: "crumbs-not-found" };
   }
-  const { authz, hits, ambiguous } = bestAuthz(counts);
+  const { authz, hits, ambiguous } = bestAuthz(activeCounts);
   if (ambiguous) {
     log.warn(`Multiple auth matches share the highest frequency (${hits}) - refusing all`);
     return { authz: null, reason: "crumbs-ambiguous" };
   }
-  if (counts.size > 1) {
-    log.warn(`Multiple distinct auth matches (${counts.size}) - using the most frequent`);
+  if (activeCounts.size > 1) {
+    log.warn(`Multiple distinct auth matches (${activeCounts.size}) - using the most frequent`);
   }
   return { authz, reason: `ok-${hits}x` };
 }

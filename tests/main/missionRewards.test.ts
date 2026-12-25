@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameInventoryRead } from "../../services/gameMemoryInventory";
+import type { GameInventoryCopy, GameInventoryRead } from "../../services/gameMemoryInventory";
 
 let tmpDir = "";
 
@@ -48,6 +48,7 @@ const ARBI_FIXTURES = path.join(__dirname, "..", "fixtures", "arbi");
 interface Harness {
   readGameInventory: ReturnType<typeof vi.fn<() => Promise<GameInventoryRead>>>;
   onChange: ReturnType<typeof vi.fn<() => void>>;
+  onMemoryInventory: ReturnType<typeof vi.fn<(copy: GameInventoryCopy) => void>>;
   setCurrent(value: unknown): void;
   setMemory(value: GameInventoryRead): void;
 }
@@ -71,12 +72,19 @@ async function setup({
     return memory;
   });
   const onChange = vi.fn<() => void>();
-  missionRewards.init({ currentInventory: () => loaded, readGameInventory, onChange });
+  const onMemoryInventory = vi.fn<(copy: GameInventoryCopy) => void>();
+  missionRewards.init({
+    currentInventory: () => loaded,
+    readGameInventory,
+    onChange,
+    onMemoryInventory,
+  });
   missionRewards.setTrackingEnabled(tracking);
   await vi.advanceTimersByTimeAsync(0);
   return {
     readGameInventory,
     onChange,
+    onMemoryInventory,
     setCurrent: (value) => (loaded = value),
     setMemory: (value) => (memory = value),
   };
@@ -614,5 +622,16 @@ describe("baselines", () => {
     expect(missionRewards.getHistory()).toEqual([]);
     expect(missionRewards.getStatus().pendingMissions).toBe(1);
     expect(h.readGameInventory).toHaveBeenCalledTimes(2);
+  });
+
+  it("forwards a fresh mission-end memory copy to onMemoryInventory once", async () => {
+    const h = await setup();
+    const endedAt = Date.now();
+    const fresh = inventory(16, endedAt - 3_000);
+    h.setMemory(memoryRead(fresh));
+
+    await endMission();
+    expect(h.onMemoryInventory).toHaveBeenCalledTimes(1);
+    expect(h.onMemoryInventory).toHaveBeenCalledWith(expect.objectContaining({ inventory: fresh }));
   });
 });

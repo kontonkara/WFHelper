@@ -15,6 +15,7 @@ import type {
 } from "../config/shared/missionRewardsTypes";
 import { addLineListener, isMissionEndLine } from "../services/eeLogMonitor";
 import { readGameInventory } from "../services/gameMemoryInventory";
+import * as inventorySync from "../services/inventorySync";
 import * as missionRewards from "../services/missionRewards";
 import { normalizeMissionRewardsQuery, queryHistory } from "../services/missionRewardsHistory";
 import { loadRegionTranslation, nodeLabel } from "../services/regionNames";
@@ -99,6 +100,9 @@ export function register(): void {
     currentInventory: () => ctx.currentInventoryData,
     readGameInventory: () => readGameInventory(),
     onChange: () => broadcastToRenderers(MISSION_REWARDS_UPDATED, buildPayload()),
+    onMemoryInventory: (copy) => {
+      inventorySync.onMemoryInventory(copy);
+    },
   });
   missionRewards.setTrackingEnabled(ctx.overlaySettings.missionTrackingEnabled === true);
   unsubscribeLines?.();

@@ -144,6 +144,28 @@ export function isInventorySnapshotForCurrentAccount(rawHash: string): boolean {
   return binding !== null && binding.accountId === _loadAccountId() && binding.hash === rawHash;
 }
 
+/** Keeps profile binding across memory-fallback refreshes for the same account. */
+export function rebindInventorySnapshotIfSameAccount(
+  previousHash: string | null,
+  previousCreated: string | null,
+  nextCreated: string | null,
+  nextRaw: Uint8Array,
+): void {
+  const accountId = _loadAccountId();
+  if (!accountId || !previousHash || !previousCreated || previousCreated !== nextCreated) return;
+  if (!isInventorySnapshotForCurrentAccount(previousHash)) return;
+  try {
+    const hash = createHash("sha256").update(nextRaw).digest("hex");
+    if (isInventorySnapshotForCurrentAccount(hash)) return;
+    inventoryBindingCache.write({ accountId, hash });
+    if (isInventorySnapshotForCurrentAccount(hash)) {
+      notifyProfileListeners(bindingListeners, "[Codex] inventory binding listener failed");
+    }
+  } catch {
+    log.warn("[Codex] inventory account rebind unavailable");
+  }
+}
+
 /** The scans array moved between root.Stats and Results[0].Stats historically. */
 export function parseProfileScans(payload: unknown): CodexScanEntry[] | null {
   const root = payload as {

@@ -42,6 +42,8 @@ import { stripPlatformGlyphs, isLogFrameworkLine, stripDialogArgTail } from "./t
 const log = withScope("eeLogMonitor");
 const LOGIN_COMPLETE_PATTERN = /\bMainMenu::LoginDone result=true\b/;
 const LOGIN_COMPLETE_DEDUP_MS = 30_000;
+const INVENTORY_RESULTS_PATTERN = /\bOnInventoryResults\b/;
+const INVENTORY_SYNC_DEDUP_MS = 15_000;
 
 // Both real-time sources share the "dbwin" line tag, so file-poll echo dedup
 // behaves identically whether lines arrive via DBWIN or the Proton log tail.
@@ -152,6 +154,8 @@ let messageCallback: ((playerName: string) => void) | null = null;
 let activeMissionTagCallback: ((tag: string) => void) | null = null;
 let loginCompleteCallback: (() => void) | null = null;
 let lastLoginCompleteAt = 0;
+let inventorySyncCallback: (() => void) | null = null;
+let lastInventorySyncAt = 0;
 
 type EeLogLineListener = (line: string, source: "dbwin" | "file") => void;
 const lineListeners = new Set<EeLogLineListener>();
@@ -294,6 +298,7 @@ function pollReadNewBytes(): void {
           lastSize = 0;
           lineRemainder = "";
           lastLoginCompleteAt = 0;
+          lastInventorySyncAt = 0;
           uptimeTracker.reset();
           notifyEeLogReset();
           notifyPtEeLogReset();
@@ -408,6 +413,14 @@ function handleLine(line: string, source: "dbwin" | "file" = "file"): void {
     if (now - lastLoginCompleteAt >= LOGIN_COMPLETE_DEDUP_MS) {
       lastLoginCompleteAt = now;
       loginCompleteCallback();
+    }
+  }
+
+  if (inventorySyncCallback && INVENTORY_RESULTS_PATTERN.test(line)) {
+    const now = Date.now();
+    if (now - lastInventorySyncAt >= INVENTORY_SYNC_DEDUP_MS) {
+      lastInventorySyncAt = now;
+      inventorySyncCallback();
     }
   }
 
@@ -637,6 +650,7 @@ function consumeChunk(chunk: string): void {
 
 interface EeLogHandlers {
   onLoginComplete?: (() => void) | null;
+  onInventorySync?: (() => void) | null;
   onRewardTrigger?: ((stalenessMs: number) => void) | null;
   onRewardUiReady?: (() => void) | null;
   onEeConfigSaved?: (() => void) | null;
@@ -665,6 +679,7 @@ type NormalizedEeLogHandlers = {
 
 const NULL_EE_LOG_HANDLERS: NormalizedEeLogHandlers = {
   onLoginComplete: null,
+  onInventorySync: null,
   onRewardTrigger: null,
   onRewardUiReady: null,
   onEeConfigSaved: null,
@@ -705,6 +720,7 @@ function normalizeHandlers(
 
   return {
     onLoginComplete: asFunction(handlers.onLoginComplete),
+    onInventorySync: asFunction(handlers.onInventorySync),
     onRewardTrigger: asFunction(handlers.onRewardTrigger),
     onRewardUiReady: asFunction(handlers.onRewardUiReady),
     onEeConfigSaved: asFunction(handlers.onEeConfigSaved),
@@ -744,6 +760,8 @@ export function startWatching(
   const normalized = normalizeHandlers(handlers);
   loginCompleteCallback = normalized.onLoginComplete;
   lastLoginCompleteAt = 0;
+  inventorySyncCallback = normalized.onInventorySync;
+  lastInventorySyncAt = 0;
   rewardCallback = normalized.onRewardTrigger;
   rewardUiReadyCallback = normalized.onRewardUiReady;
   eeConfigSavedCallback = normalized.onEeConfigSaved;
@@ -795,6 +813,7 @@ export function startWatching(
     lastSize = 0;
     lineRemainder = "";
     lastLoginCompleteAt = 0;
+    lastInventorySyncAt = 0;
     notifyEeLogReset();
     notifyPtEeLogReset();
   });
@@ -833,6 +852,8 @@ export function stopWatching(): void {
   rewardCallback = null;
   loginCompleteCallback = null;
   lastLoginCompleteAt = 0;
+  inventorySyncCallback = null;
+  lastInventorySyncAt = 0;
   rewardUiReadyCallback = null;
   eeConfigSavedCallback = null;
   rewardScreenCloseCallback = null;

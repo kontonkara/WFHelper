@@ -547,7 +547,11 @@ function registerIpcHandlers(profileStage: ProfileStage): void {
   missionRewardsIpc.register();
 
   const attachInventoryAfterHelperRun = (ok: boolean) => {
-    if (!ok || ctx.currentInventoryPath || inventoryIpc.getInventorySource() !== "helper") return;
+    if (!ok || inventoryIpc.getInventorySource() !== "helper") return;
+    if (ctx.currentInventoryPath) {
+      inventoryIpc.reloadWatchedInventoryIfChanged();
+      return;
+    }
     const discovered = inventoryIpc.findInventoryFile();
     if (!discovered) return;
     ctx.currentInventoryPath = discovered;
@@ -564,6 +568,8 @@ function registerIpcHandlers(profileStage: ProfileStage): void {
       startPolling: apiHelperRunner.startPolling,
       stopPolling: apiHelperRunner.stopPolling,
       runAfterGameLogin: apiHelperRunner.runAfterGameLogin,
+      runAfterInventorySync: apiHelperRunner.runAfterInventorySync,
+      adoptMemoryInventory: apiHelperRunner.adoptMemoryInventory,
     },
     getSource: () => inventoryIpc.getInventorySource(),
     isAutoSyncEnabled: () => ctx.overlaySettings.autoInventorySyncEnabled !== false,
@@ -670,6 +676,7 @@ function initGameMonitoring(profileStage: ProfileStage): void {
   const eeLogStart = Date.now();
   const eeLogPath = eeLogMonitor.startWatching({
     onLoginComplete: () => inventorySync.onGameLogin(),
+    onInventorySync: () => inventorySync.onInventorySync(),
     onRewardTrigger: (stalenessMs) => overlayIpc.onRelicRewardTrigger("eelog", stalenessMs),
     onRewardUiReady: () => rewardOverlayIpc.notifyRewardUiReady(),
     onEeConfigSaved: () => {

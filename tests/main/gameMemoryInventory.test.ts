@@ -68,6 +68,7 @@ describe("inventory object bounds", () => {
     ]);
     const { newest } = await walk(memory, 64 * 1024);
     expect(newest?.inventory).toEqual(JSON.parse(json));
+    expect(newest?.rawJson).toBe(json);
   });
 
   it.each([

@@ -7,7 +7,12 @@ import {
 } from "../config/shared/missionRewardsTypes";
 import { STATE_STARTED, SYNC_CONSUMABLES } from "./arbiRunParser";
 import { EeUptimeTracker } from "./eeUptime";
-import { inventorySyncId, syncIdTime, type GameInventoryRead } from "./gameMemoryInventory";
+import {
+  inventorySyncId,
+  syncIdTime,
+  type GameInventoryCopy,
+  type GameInventoryRead,
+} from "./gameMemoryInventory";
 import { withScope } from "./logger";
 import {
   diffInventorySnapshots,
@@ -65,6 +70,7 @@ interface MissionRewardsDeps {
   currentInventory: () => unknown;
   readGameInventory: () => Promise<GameInventoryRead>;
   onChange: () => void;
+  onMemoryInventory?: (copy: GameInventoryCopy) => void;
 }
 
 interface PendingBatch {
@@ -169,7 +175,7 @@ function baselineOf(inventory: unknown): Baseline | null {
 }
 
 function adoptBaseline(inventory: unknown, syncTime: number): void {
-  if (baseline?.syncTime != null && syncTime < baseline.syncTime) return;
+  if (baseline?.syncTime != null && syncTime <= baseline.syncTime) return;
   const snapshot = snapshotInventory(inventory);
   if (!snapshot) return;
   const takenAt = Date.now();
@@ -360,6 +366,11 @@ function evaluate(read: GameInventoryRead | null, label: string): MissionRewards
     return "no-fresh-copy";
   }
   if (!attribute(inventory, syncTime, "game memory")) return "inventory-unreadable";
+  try {
+    deps?.onMemoryInventory?.(read.newest);
+  } catch (err) {
+    log.warn("[MissionRewards] Memory inventory adoption failed:", normalizeErrorMessage(err));
+  }
   return null;
 }
 

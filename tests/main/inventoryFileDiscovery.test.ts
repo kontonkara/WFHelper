@@ -371,6 +371,29 @@ describe("findInventoryFile", () => {
     expect(inventoryIpc.getLoadedInventoryModifiedAt()).toBeCloseTo(now, -2);
   });
 
+  it("reloads watched helper inventory immediately via reloadWatchedInventoryIfChanged", async () => {
+    const now = Date.now();
+    const helper = writeValidInventory(
+      path.join(tmpDir, "userData", "api-helper", "inventory.json"),
+      "old",
+      now - 60_000,
+    );
+    const inventoryIpc = await loadModule();
+    const listener = vi.fn();
+    inventoryIpc.addInventoryListener(listener);
+
+    inventoryIpc.loadInitialInventory();
+    writeValidInventory(helper, "updated", now);
+    expect(inventoryIpc.reloadWatchedInventoryIfChanged()).toBe(true);
+    expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ marker: "updated" }));
+    expect(inventoryIpc.getLoadedInventoryModifiedAt()).toBeCloseTo(now, -2);
+
+    const later = now + 10_000;
+    writeValidInventory(helper, "updated", later);
+    expect(inventoryIpc.reloadWatchedInventoryIfChanged()).toBe(false);
+    expect(inventoryIpc.getLoadedInventoryModifiedAt()).toBeCloseTo(later, -2);
+  });
+
   it("reports watcher errors and re-arms the watcher", async () => {
     vi.useFakeTimers();
     const helper = writeValidInventory(

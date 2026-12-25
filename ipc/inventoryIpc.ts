@@ -404,6 +404,48 @@ function readAlecaFrameInventory(filePath: string): unknown {
   }
 }
 
+function reloadJsonInventoryFile(filePath: string, source: JsonInventorySource): boolean {
+  const snapshot = readInventorySnapshot(filePath);
+  if (snapshot == null) return false;
+
+  const hash = crypto.createHash("sha256").update(snapshot.raw).digest("hex");
+  if (hash === _lastInventoryHash) {
+    _loadedInventoryModifiedAt = snapshot.modifiedAt;
+    log.info("Inventory file touched but content unchanged, skipping reload.");
+    return false;
+  }
+
+  try {
+    const data = parseInventoryRaw(snapshot.raw);
+    _lastInventoryHash = hash;
+    _persistState();
+    log.info("Inventory file changed, reloading...");
+    ctx.currentInventoryData = data as Record<string, unknown> | null;
+    _loadedInventoryHash = hash;
+    _loadedInventoryModifiedAt = snapshot.modifiedAt;
+    _lastReadError = null;
+    rememberInventoryPath(filePath, source);
+    _notifyListenersOncePerProcessHash(hash, data);
+    if (data) broadcastToRenderers(INVENTORY_UPDATED, data);
+    return true;
+  } catch (err) {
+    const message = normalizeErrorMessage(err);
+    const kind = inventoryErrorKind(err);
+    log.error(`Failed to ${kind} inventory:`, message);
+    _lastReadError = { kind, message, path: filePath, at: Date.now() };
+    return false;
+  }
+}
+
+/** Re-read the watched helper inventory immediately so UI timestamps do not depend solely on chokidar. */
+function reloadWatchedInventoryIfChanged(): boolean {
+  const filePath = ctx.currentInventoryPath;
+  if (!filePath || _activeInventorySource !== "helper" || _trustedInventorySource !== "helper") {
+    return false;
+  }
+  return reloadJsonInventoryFile(filePath, "helper");
+}
+
 function watchInventoryFile(
   filePath: string,
   source: Exclude<InventorySource, "none"> = "helper",
@@ -415,11 +457,12 @@ function watchInventoryFile(
 
   const watcher = chokidar.watch(filePath, {
     persistent: true,
+    ignoreInitial: true,
     awaitWriteFinish: { stabilityThreshold: INVENTORY_WATCH_STABILITY_MS },
   });
   ctx.watcher = watcher;
 
-  watcher.on("change", () => {
+  const handleFileEvent = () => {
     if (generation !== _watchGeneration) return;
     if (source === "aleca") {
       const previousHash = _lastInventoryHash;
@@ -428,35 +471,11 @@ function watchInventoryFile(
       broadcastToRenderers(INVENTORY_UPDATED, data);
       return;
     }
-    const snapshot = readInventorySnapshot(filePath);
-    if (snapshot == null) return;
+    reloadJsonInventoryFile(filePath, source);
+  };
 
-    const hash = crypto.createHash("sha256").update(snapshot.raw).digest("hex");
-    if (hash === _lastInventoryHash) {
-      _loadedInventoryModifiedAt = snapshot.modifiedAt;
-      log.info("Inventory file touched but content unchanged, skipping reload.");
-      return;
-    }
-
-    try {
-      const data = parseInventoryRaw(snapshot.raw);
-      _lastInventoryHash = hash;
-      _persistState();
-      log.info("Inventory file changed, reloading...");
-      ctx.currentInventoryData = data as Record<string, unknown> | null;
-      _loadedInventoryHash = hash;
-      _loadedInventoryModifiedAt = snapshot.modifiedAt;
-      _lastReadError = null;
-      rememberInventoryPath(filePath, source);
-      _notifyListenersOncePerProcessHash(hash, data);
-      if (data) broadcastToRenderers(INVENTORY_UPDATED, data);
-    } catch (err) {
-      const message = normalizeErrorMessage(err);
-      const kind = inventoryErrorKind(err);
-      log.error(`Failed to ${kind} inventory:`, message);
-      _lastReadError = { kind, message, path: filePath, at: Date.now() };
-    }
-  });
+  watcher.on("change", handleFileEvent);
+  watcher.on("add", handleFileEvent);
 
   watcher.on("error", (error) => {
     if (generation !== _watchGeneration) return;
@@ -737,4 +756,5 @@ export {
   getInventoryStatus,
   setInventorySource,
   getLoadedInventoryModifiedAt,
+  reloadWatchedInventoryIfChanged,
 };

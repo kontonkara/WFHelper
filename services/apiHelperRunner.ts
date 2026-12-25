@@ -7,8 +7,15 @@ import zlib from "node:zlib";
 import { app } from "electron";
 
 import type { HelperRunReason, HelperStatus } from "../config/shared/apiHelperTypes";
+import { hasInventoryShape, unwrapInventoryPayload } from "../config/shared/inventoryPayload";
 import type { DownloadStage } from "../config/shared/statsTypes";
-import { readGameAuthz } from "./gameMemoryAuthz";
+import { getWarframeProcessKeyLinux, readGameAuthz } from "./gameMemoryAuthz";
+import {
+  createInventoryCollector,
+  inventoryCreatedTime,
+  syncIdTime,
+  type GameInventoryCopy,
+} from "./gameMemoryInventory";
 import { readGameAuthzWin } from "./gameMemoryWin";
 import * as codexProfile from "./codexProfile";
 import { resolveEeLogPath } from "./eeLogPath";
@@ -91,7 +98,76 @@ let _lastRunOk: boolean | null = null;
 let _lastRunReason: HelperRunReason | null = null;
 let _exePath: string | null = null;
 let _runAndNotify: (() => void) | null = null;
+let _onRunComplete: ((ok: boolean) => void) | null = null;
 let _waitingForGame = false;
+let _cachedAuthz: { processKey: string; authz: string } | null = null;
+let _lastSuccessProcessKey: string | null = null;
+let _lastInventorySyncSignalAt = 0;
+
+const INVENTORY_SYNC_RETRY_COOLDOWN_MS = 60_000;
+const RECENT_LOGIN_REFRESH_MS = 15_000;
+const MIN_PLAUSIBLE_SYNC_MS = Date.UTC(2020, 0, 1);
+const DISK_SYNC_OID_RE = /"LastInventorySync"\s*:\s*\{\s*"\$oid"\s*:\s*"([0-9a-f]{24})"/;
+const DISK_CREATED_RE = /"Created"\s*:\s*\{\s*"\$date"\s*:\s*\{\s*"\$numberLong"\s*:\s*"(\d+)"/;
+
+class AuthRejectedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AuthRejectedError";
+  }
+}
+
+interface DiskInventoryMeta {
+  hash: string;
+  syncTime: number | null;
+  created: string | null;
+}
+
+function readDiskInventoryMeta(filePath: string): DiskInventoryMeta | null {
+  try {
+    const raw = fs.readFileSync(filePath);
+    const text = raw.toString("utf8");
+    const syncMatch = DISK_SYNC_OID_RE.exec(text);
+    const createdMatch = DISK_CREATED_RE.exec(text);
+    return {
+      hash: crypto.createHash("sha256").update(raw).digest("hex"),
+      syncTime: syncMatch ? syncIdTime(syncMatch[1]) : null,
+      created: createdMatch ? createdMatch[1] : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeMemoryInventoryIfNewer(
+  copy: GameInventoryCopy,
+  destPath: string,
+): "written" | "not-newer" | "invalid" {
+  if (!hasInventoryShape(copy.inventory)) return "invalid";
+  const diskMeta = readDiskInventoryMeta(destPath);
+  if (diskMeta?.syncTime != null && copy.syncTime <= diskMeta.syncTime) {
+    return "not-newer";
+  }
+  const rawText = copy.rawJson ?? JSON.stringify(copy.inventory);
+  const rawBuf = Buffer.from(rawText, "utf8");
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  fs.writeFileSync(destPath, rawBuf);
+  if (copy.syncTime >= MIN_PLAUSIBLE_SYNC_MS) {
+    const clampedSec = Math.min(Date.now(), copy.syncTime) / 1000;
+    try {
+      fs.utimesSync(destPath, clampedSec, clampedSec);
+    } catch {
+      // best-effort mtime alignment with the game's sync timestamp
+    }
+  }
+  codexProfile.rebindInventorySnapshotIfSameAccount(
+    diskMeta?.hash ?? null,
+    diskMeta?.created ?? null,
+    inventoryCreatedTime(copy.inventory),
+    rawBuf,
+  );
+  return "written";
+}
 
 /** Only a sample that answered counts; unknown still runs the helper. */
 function gameKnownClosed(): boolean {
@@ -279,46 +355,137 @@ export function getStatus(): HelperStatus {
 
 /** Run the helper without showing a console window. */
 // Linux: skip the external ELF entirely - read the auth query from game memory
-// and reuse the same inventory fetch as Windows.
+// and reuse the same inventory fetch as Windows, falling back to resident JSON.
 async function runOnceLinux(): Promise<boolean> {
   _running = true;
-  log.info("Reading inventory auth from game memory...");
-
-  const result = await readGameAuthz().catch((err) => {
-    log.error("Game memory read failed:", err instanceof Error ? err.message : String(err));
-    return null;
-  });
-
-  if (!result?.authz) {
-    if (result?.reason === "process-not-found") {
-      log.warn("Warframe is not running - start the game and log in first.");
-      return settleRun(false, "game-not-running");
-    }
-    if (result?.reason.startsWith("mem-open-")) {
-      log.error(
-        `Cannot read game memory (${result.reason}). Set kernel.yama.ptrace_scope=0, ` +
-          "or grant cap_sys_ptrace (see the Linux section of the README).",
-      );
-      return settleRun(false, "access-denied");
-    }
-    log.warn("Auth params not in game memory - are you logged in and in your Orbiter?");
-    return settleRun(false, await classifyNotLoggedIn());
-  }
-
-  log.info(`Auth acquired from game memory (${result.reason})`);
   const dir = getHelperDir();
+  const destPath = path.join(dir, "inventory.json");
   try {
     fs.mkdirSync(dir, { recursive: true });
   } catch {
     // dir already exists or cannot be created - fetch will surface any write error
   }
-  try {
-    await fetchInventoryWithAuthz(result.authz, path.join(dir, "inventory.json"));
-    return settleRun(true);
-  } catch (err) {
-    log.error("Inventory fetch failed:", err instanceof Error ? err.message : String(err));
-    return settleRun(false);
+
+  if (_cachedAuthz) {
+    const liveKey = getWarframeProcessKeyLinux();
+    if (!liveKey) {
+      _cachedAuthz = null;
+      log.warn("Warframe is not running - start the game and log in first.");
+      return settleRun(false, "game-not-running");
+    }
+    if (_cachedAuthz.processKey !== liveKey) {
+      _cachedAuthz = null;
+    } else {
+      try {
+        await fetchInventoryWithAuthz(_cachedAuthz.authz, destPath);
+        _lastSuccessProcessKey = liveKey;
+        return settleRun(true);
+      } catch (err) {
+        if (err instanceof AuthRejectedError) {
+          log.warn("Cached auth was rejected - rescanning game memory");
+          _cachedAuthz = null;
+        } else {
+          log.error(
+            "Inventory fetch with cached auth failed:",
+            err instanceof Error ? err.message : String(err),
+          );
+          return settleRun(false, "api-failed");
+        }
+      }
+    }
   }
+
+  log.info("Reading inventory auth from game memory...");
+  const inventoryCollector = createInventoryCollector();
+  const result = await readGameAuthz(inventoryCollector).catch((err) => {
+    log.error("Game memory read failed:", err instanceof Error ? err.message : String(err));
+    return null;
+  });
+  const memoryCopy = inventoryCollector.result().newest;
+
+  if (result?.authz) {
+    log.info(`Auth acquired from game memory (${result.reason})`);
+    if (result.processKey) {
+      _cachedAuthz = { processKey: result.processKey, authz: result.authz };
+    }
+    try {
+      await fetchInventoryWithAuthz(result.authz, destPath);
+      if (result.processKey) _lastSuccessProcessKey = result.processKey;
+      return settleRun(true);
+    } catch (err) {
+      if (err instanceof AuthRejectedError) _cachedAuthz = null;
+      log.error("Inventory fetch failed:", err instanceof Error ? err.message : String(err));
+      if (memoryCopy && writeMemoryInventoryIfNewer(memoryCopy, destPath) === "written") {
+        log.info(
+          `Inventory updated from game memory fallback (sync ${new Date(memoryCopy.syncTime).toISOString()})`,
+        );
+        if (result.processKey) _lastSuccessProcessKey = result.processKey;
+        return settleRun(true);
+      }
+      return settleRun(false, "api-failed");
+    }
+  }
+
+  if (result?.reason === "process-not-found") {
+    _cachedAuthz = null;
+    log.warn("Warframe is not running - start the game and log in first.");
+    return settleRun(false, "game-not-running");
+  }
+  if (result?.reason.startsWith("mem-open-")) {
+    log.error(
+      `Cannot read game memory (${result.reason}). Set kernel.yama.ptrace_scope=0, ` +
+        "or grant cap_sys_ptrace (see the Linux section of the README).",
+    );
+    return settleRun(false, "access-denied");
+  }
+
+  if (memoryCopy) {
+    try {
+      if (writeMemoryInventoryIfNewer(memoryCopy, destPath) === "written") {
+        log.info(
+          `Inventory updated from game memory (sync ${new Date(memoryCopy.syncTime).toISOString()}, authz absent)`,
+        );
+        if (result?.processKey) _lastSuccessProcessKey = result.processKey;
+        return settleRun(true);
+      }
+    } catch (err) {
+      log.warn(
+        "Game memory inventory write failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
+  log.warn("Auth params not in game memory - are you logged in and in your Orbiter?");
+  return settleRun(false, await classifyNotLoggedIn());
+}
+
+/** Persist a fresh in-memory inventory copy (for example after mission end). */
+export function adoptMemoryInventory(copy: GameInventoryCopy): boolean {
+  const destPath = getInventoryTargetPath();
+  try {
+    if (writeMemoryInventoryIfNewer(copy, destPath) !== "written") return false;
+  } catch (err) {
+    log.warn(
+      "Failed to persist game-memory inventory:",
+      err instanceof Error ? err.message : String(err),
+    );
+    return false;
+  }
+  log.info(
+    `Inventory updated from mission-end game memory (sync ${new Date(copy.syncTime).toISOString()})`,
+  );
+  if (!_running) {
+    _lastRunOk = true;
+    _lastRunReason = null;
+    _lastRunAt = Date.now();
+  }
+  try {
+    _onRunComplete?.(true);
+  } catch (err) {
+    log.warn("onRunComplete handler threw:", err instanceof Error ? err.message : String(err));
+  }
+  return true;
 }
 
 export function runOnce(): Promise<boolean> {
@@ -504,6 +671,15 @@ function runHelperExe(): Promise<{ ok: boolean; reason: HelperRunReason | null }
   });
 }
 
+function isValidInventoryPayloadBuffer(body: Buffer): boolean {
+  try {
+    const parsed = unwrapInventoryPayload(JSON.parse(body.toString("utf8")));
+    return hasInventoryShape(parsed);
+  } catch {
+    return false;
+  }
+}
+
 /** GET inventory.php with the helper-extracted authz. Tries api.warframe.com first. */
 async function fetchInventoryWithAuthz(authz: string, destPath: string): Promise<void> {
   codexProfile.noteAuthz(authz);
@@ -513,22 +689,41 @@ async function fetchInventoryWithAuthz(authz: string, destPath: string): Promise
     Accept: "application/json,*/*",
   };
   let lastErr: unknown = null;
+  let authRejected = false;
   for (const host of hosts) {
     const url = `https://${host}/api/inventory.php${authz}`;
     try {
       const res = await httpsGetBuffer(url, headers, MAX_INVENTORY_RESPONSE_BYTES);
       if (res.statusCode === 200 && res.body.length > 0) {
+        if (!isValidInventoryPayloadBuffer(res.body)) {
+          authRejected = true;
+          lastErr = new AuthRejectedError(
+            `${host} returned non-inventory body (${res.body.length} bytes)`,
+          );
+          log.warn(String(lastErr));
+          continue;
+        }
         codexProfile.noteInventorySnapshot(authz, res.body);
         fs.writeFileSync(destPath, res.body);
         log.info(`Inventory fetched from ${host} (${res.body.length} bytes)`);
         return;
       }
-      lastErr = new Error(`${host} returned HTTP ${res.statusCode} (${res.body.length} bytes)`);
+      const isRejectedStatus =
+        res.statusCode === 400 ||
+        res.statusCode === 401 ||
+        res.statusCode === 403 ||
+        res.statusCode === 404;
+      if (isRejectedStatus) authRejected = true;
+      const msg = `${host} returned HTTP ${res.statusCode} (${res.body.length} bytes)`;
+      lastErr = isRejectedStatus ? new AuthRejectedError(msg) : new Error(msg);
       log.warn(String(lastErr));
     } catch (err) {
       lastErr = err;
       log.warn(`${host} request error:`, err instanceof Error ? err.message : String(err));
     }
+  }
+  if (authRejected && !(lastErr instanceof AuthRejectedError)) {
+    throw new AuthRejectedError(lastErr instanceof Error ? lastErr.message : "Auth rejected");
   }
   throw lastErr ?? new Error("All inventory hosts failed");
 }
@@ -586,6 +781,7 @@ export function startPolling(
     });
   };
   _runAndNotify = runAndNotify;
+  _onRunComplete = onRunComplete ?? null;
 
   // Settles exactly as the helper's own exit 1 would, so a later login still
   // gets its fast fetch; only the spawn is saved.
@@ -619,11 +815,24 @@ export function startPolling(
 }
 
 export function runAfterGameLogin(): void {
-  if (
-    !_pollingActive ||
-    _loginRetryTimer ||
-    !shouldRetryAfterGameLogin(_running, _lastRunOk, _lastRunReason)
-  ) {
+  if (!_pollingActive || _loginRetryTimer) return;
+
+  const refreshedVeryRecently =
+    _lastRunOk === true && _lastRunAt !== null && Date.now() - _lastRunAt < RECENT_LOGIN_REFRESH_MS;
+  if (!IS_WINDOWS) {
+    const liveKey = getWarframeProcessKeyLinux();
+    const processChanged =
+      liveKey !== null && _lastSuccessProcessKey !== null && _lastSuccessProcessKey !== liveKey;
+    if (processChanged || !refreshedVeryRecently) {
+      _cachedAuthz = null;
+    }
+    if (processChanged) {
+      _lastRunOk = null;
+      _lastRunReason = null;
+    }
+  }
+
+  if (!shouldRetryAfterGameLogin(_running, _lastRunOk, _lastRunReason)) {
     return;
   }
 
@@ -649,10 +858,38 @@ export function runAfterGameLogin(): void {
   _loginRetryTimer = setTimeout(retry, 250);
 }
 
+/** Refresh on EE.log inventory sync when auth is uncached or disk data is stale. */
+export function runAfterInventorySync(): void {
+  if (!_pollingActive || _running || _loginRetryTimer) return;
+  const now = Date.now();
+  if (now - _lastInventorySyncSignalAt < INVENTORY_SYNC_RETRY_COOLDOWN_MS) return;
+
+  const mtime = getInventoryMtime();
+  const diskIsStale = mtime === null || now - mtime >= INVENTORY_SYNC_RETRY_COOLDOWN_MS;
+  const needsAuthz = !IS_WINDOWS && _cachedAuthz === null;
+  if (!needsAuthz && !diskIsStale) return;
+
+  _lastInventorySyncSignalAt = now;
+  if (_startupTimer) {
+    clearTimeout(_startupTimer);
+    _startupTimer = null;
+  }
+  if (_pollTimer) {
+    clearTimeout(_pollTimer);
+    _pollTimer = null;
+  }
+  log.info("Warframe inventory sync observed - refreshing inventory helper");
+  _runAndNotify?.();
+}
+
 export function stopPolling(): void {
   _pollingActive = false;
   _runAndNotify = null;
+  _onRunComplete = null;
   _waitingForGame = false;
+  _cachedAuthz = null;
+  _lastSuccessProcessKey = null;
+  _lastInventorySyncSignalAt = 0;
   if (_startupTimer) {
     clearTimeout(_startupTimer);
     _startupTimer = null;

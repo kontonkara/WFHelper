@@ -122,9 +122,20 @@ interface Candidate {
   syncId: string;
 }
 
-interface GameInventoryCopy {
+export function inventoryCreatedTime(inventory: unknown): string | null {
+  if (!inventory || typeof inventory !== "object") return null;
+  const created = (inventory as Record<string, unknown>).Created;
+  if (!created || typeof created !== "object") return null;
+  const date = (created as Record<string, unknown>).$date;
+  if (!date || typeof date !== "object") return null;
+  const raw = (date as Record<string, unknown>).$numberLong;
+  return typeof raw === "string" && /^\d+$/.test(raw) ? raw : null;
+}
+
+export interface GameInventoryCopy {
   syncId: string;
   syncTime: number;
+  rawJson?: string;
   inventory: Record<string, unknown>;
 }
 
@@ -158,9 +169,10 @@ async function extractCandidate(
   if (!view.subarray(anchorAt, anchorAt + ANCHOR.length).equals(ANCHOR)) return null;
   const span = findInventoryObject(view, anchorAt);
   if (!span) return null;
+  const rawJson = view.toString("utf8", span.start, span.end);
   let parsed: unknown;
   try {
-    parsed = JSON.parse(view.toString("utf8", span.start, span.end));
+    parsed = JSON.parse(rawJson);
   } catch {
     return null;
   }
@@ -170,6 +182,7 @@ async function extractCandidate(
   return {
     syncId: candidate.syncId,
     syncTime: syncIdTime(candidate.syncId),
+    rawJson,
     inventory: parsed as Record<string, unknown>,
   };
 }

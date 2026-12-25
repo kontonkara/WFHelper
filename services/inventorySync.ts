@@ -1,4 +1,5 @@
 import { withScope } from "./logger";
+import type { GameInventoryCopy } from "./gameMemoryInventory";
 import type { InventorySource } from "../config/shared/inventorySource";
 
 const log = withScope("inventorySync");
@@ -7,6 +8,8 @@ export interface InventorySyncRunner {
   startPolling: (intervalMs?: number, onRunComplete?: (ok: boolean) => void) => void;
   stopPolling: () => void;
   runAfterGameLogin: () => void;
+  runAfterInventorySync?: () => void;
+  adoptMemoryInventory?: (copy: GameInventoryCopy) => boolean;
 }
 
 export interface InventorySyncDeps {
@@ -70,4 +73,26 @@ export function onGameLogin(): void {
     return;
   }
   deps.runner.runAfterGameLogin();
+}
+
+/** EE.log saw an in-game inventory sync; refresh if helper owns acquisition. */
+export function onInventorySync(): void {
+  const deps = _deps;
+  const reason = skipReason();
+  if (reason || !deps) {
+    if (reason) logSkip("inventory sync", reason);
+    return;
+  }
+  deps.runner.runAfterInventorySync?.();
+}
+
+/** Adopt a fresh game-memory inventory snapshot when helper owns acquisition. */
+export function onMemoryInventory(copy: GameInventoryCopy): boolean {
+  const deps = _deps;
+  const reason = skipReason();
+  if (reason || !deps) {
+    if (reason) logSkip("mission memory read", reason);
+    return false;
+  }
+  return deps.runner.adoptMemoryInventory?.(copy) ?? false;
 }

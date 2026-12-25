@@ -52,6 +52,13 @@ describe("DebugLineGate", () => {
     expect(gate.wants(LOGIN_LINE, 0)).toBe(true);
   });
 
+  it("forwards OnInventoryResults once per suppression window", () => {
+    const gate = new DebugLineGate();
+    expect(gate.wants("Sys [Info]: OnInventoryResults, body size=257488", 1000)).toBe(true);
+    expect(gate.wants("Sys [Info]: OnInventoryResults completed in 24ms", 1024)).toBe(false);
+    expect(gate.wants("Sys [Info]: OnInventoryResults, body size=257913", 6000)).toBe(true);
+  });
+
   it("forwards the mission end, abort and mission info lines", () => {
     const gate = new DebugLineGate();
     for (const line of [

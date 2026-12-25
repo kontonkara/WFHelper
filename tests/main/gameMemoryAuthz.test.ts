@@ -236,4 +236,63 @@ describe("scanBufferForAuthz + bestAuthz", () => {
       ),
     ).toEqual({ authz: leader, hits: 3, ambiguous: false });
   });
+
+  it("extracts auth when other query params sit between accountId and nonce", () => {
+    const buf = Buffer.from(`?accountId=${ACC}&platform=pc&nonce=987654321&lang=ru`, "latin1");
+    const counts = new Map<string, number>();
+    scanBufferForAuthz(buf, counts);
+    expect(bestAuthz(counts)).toEqual({
+      authz: `?accountId=${ACC}&nonce=987654321`,
+      hits: 1,
+      ambiguous: false,
+    });
+  });
+
+  it("extracts auth when nonce precedes accountId in the query string", () => {
+    const buf = Buffer.from(`?nonce=987654321&platform=pc&accountId=${ACC}&v=2`, "latin1");
+    const counts = new Map<string, number>();
+    scanBufferForAuthz(buf, counts);
+    expect(bestAuthz(counts)).toEqual({
+      authz: `?accountId=${ACC}&nonce=987654321`,
+      hits: 1,
+      ambiguous: false,
+    });
+  });
+
+  it("extracts UTF-16LE URL auth strings", () => {
+    const buf = Buffer.concat([
+      Buffer.from("prefix", "utf16le"),
+      Buffer.from(`?accountId=${ACC}&nonce=1712345678901\0`, "utf16le"),
+    ]);
+    const counts = new Map<string, number>();
+    scanBufferForAuthz(buf, counts);
+    expect(bestAuthz(counts)).toEqual({
+      authz: VALID,
+      hits: 1,
+      ambiguous: false,
+    });
+  });
+
+  it("extracts login JSON auth regardless of field order, spacing, or $oid wrapper", () => {
+    const padding = `"Pad":"${"a".repeat(4000)}"`;
+    const cases = [
+      `{"Nonce":987654321,${padding},"id":"${ACC}"}`,
+      `{"id":{"$oid":"${ACC}"},${padding},"Nonce":987654321}`,
+      `{"accountId": "${ACC}", "Nonce": "987654321"}`,
+    ];
+    for (const payload of cases) {
+      const counts = new Map<string, number>();
+      const jsonCounts = new Map<string, number>();
+      scanBufferForAuthz(Buffer.from(payload, "utf8"), counts, undefined, jsonCounts);
+      expect(counts.size).toBe(0);
+      expect(bestAuthz(jsonCounts).authz).toBe(`?accountId=${ACC}&nonce=987654321`);
+    }
+  });
+
+  it("does not pair login JSON fields across a NUL boundary", () => {
+    const buf = Buffer.from(`{"id":"${ACC}"}\x00{"Nonce":987654321}`, "latin1");
+    const jsonCounts = new Map<string, number>();
+    scanBufferForAuthz(buf, new Map(), undefined, jsonCounts);
+    expect(jsonCounts.size).toBe(0);
+  });
 });

@@ -7,6 +7,8 @@ function makeRunner() {
     startPolling: vi.fn<(intervalMs?: number, onRunComplete?: (ok: boolean) => void) => void>(),
     stopPolling: vi.fn<() => void>(),
     runAfterGameLogin: vi.fn<() => void>(),
+    runAfterInventorySync: vi.fn<() => void>(),
+    adoptMemoryInventory: vi.fn<() => boolean>(() => true),
     runOnce: vi.fn<() => Promise<boolean>>(),
   };
 }
@@ -154,5 +156,36 @@ describe("inventorySync.onGameLogin", () => {
     sync.onGameLogin();
 
     expect(runner.runAfterGameLogin).not.toHaveBeenCalled();
+  });
+});
+
+describe("inventorySync.onInventorySync and onMemoryInventory", () => {
+  const sampleCopy = {
+    syncId: "6aaf1000bbbbbbbbbbbbbbbb",
+    syncTime: 0x6aaf1000 * 1000,
+    inventory: { Suits: [] },
+  };
+
+  it("forwards sync signals and memory snapshots only on the helper source with auto-sync on", async () => {
+    const { sync, runner } = await initSync("helper", true);
+    sync.onInventorySync();
+    expect(sync.onMemoryInventory(sampleCopy)).toBe(true);
+    expect(runner.runAfterInventorySync).toHaveBeenCalledTimes(1);
+    expect(runner.adoptMemoryInventory).toHaveBeenCalledWith(sampleCopy);
+  });
+
+  it("skips sync signals and memory snapshots for manual or disabled auto-sync", async () => {
+    for (const [source, enabled] of [
+      ["manual", true],
+      ["aleca", true],
+      ["none", true],
+      ["helper", false],
+    ] as const) {
+      const { sync, runner } = await initSync(source, enabled);
+      sync.onInventorySync();
+      expect(sync.onMemoryInventory(sampleCopy)).toBe(false);
+      expect(runner.runAfterInventorySync).not.toHaveBeenCalled();
+      expect(runner.adoptMemoryInventory).not.toHaveBeenCalled();
+    }
   });
 });
