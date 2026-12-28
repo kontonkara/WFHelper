@@ -55,6 +55,7 @@ interface OffscreenWindow {
     setFrameRate: (fps: number) => void;
     setZoomFactor?: (factor: number) => void;
     sendInputEvent?: (event: InputEvent) => void;
+    invalidate?: () => void;
     on: (
       event: "paint",
       listener: (event: unknown, dirty: unknown, image: PaintImage) => void,
@@ -120,10 +121,21 @@ export function createLayerPresentation(options: LayerPresentationOptions) {
   // show the user already dismissed.
   let generation = 0;
   let warnedCommit = false;
+  let mismatchFrames = 0;
+  let warnedMismatch = false;
+  const MISMATCH_RESYNC_FRAMES = 6;
   // A show already waiting on the compositor. Two callers drive one trigger (the
   // route creates the window, then the feature controller shows it), and without
   // this both would see no surface and allocate one; the addon has eight slots.
   let pending: Promise<boolean> | null = null;
+
+  /** Adopt the logical size the compositor actually granted to the surface. */
+  function syncFromSurface(target: LayerSurface): void {
+    if (target.frameWidth > 0 && target.frameHeight > 0 && target.scale > 0) {
+      width = Math.max(1, Math.round(target.frameWidth / target.scale));
+      height = Math.max(1, Math.round(target.frameHeight / target.scale));
+    }
+  }
 
   /** Size the offscreen window to the surface's pixel size and zoom the page to
    *  match, so a HiDPI output gets a sharp frame instead of an upscaled one.
@@ -131,12 +143,14 @@ export function createLayerPresentation(options: LayerPresentationOptions) {
    *  at 1x inside a viewport the scale had already made larger. */
   function applyWindowSize(scale: number): void {
     if (!attached) return;
+    const pixelWidth = surface && surface.frameWidth > 0 ? surface.frameWidth : width * scale;
+    const pixelHeight = surface && surface.frameHeight > 0 ? surface.frameHeight : height * scale;
     try {
-      attached.setSize?.(width * scale, height * scale);
+      attached.setSize?.(pixelWidth, pixelHeight);
       attached.webContents.setZoomFactor?.(Number((zoom * scale).toFixed(3)));
     } catch (err) {
       log?.warn?.(
-        `[${label}] could not size to ${width}x${height} at ${scale}x: ${(err as Error)?.message}`,
+        `[${label}] could not size to ${pixelWidth}x${pixelHeight} at ${scale}x: ${(err as Error)?.message}`,
       );
     }
   }
@@ -272,15 +286,33 @@ export function createLayerPresentation(options: LayerPresentationOptions) {
     } catch {
       return;
     }
-    // A monitor rescaled under a live overlay changes the density the
-    // compositor wants, so the window behind it is resized and this frame,
-    // painted at the old one, is dropped.
+    // A monitor rescale or compositor configure changes the buffer size the
+    // compositor expects, so resize the offscreen window and drop the old frame.
     if (surface.refreshScale()) {
+      syncFromSurface(surface);
       applyWindowSize(surface.scale);
+      attached?.webContents.invalidate?.();
       return;
     }
     // A resize takes a frame or two to land, and those carry the old size.
-    if (frame.length !== surface.frameWidth * surface.frameHeight * 4) return;
+    const expectedBytes = surface.frameWidth * surface.frameHeight * 4;
+    if (frame.length !== expectedBytes) {
+      mismatchFrames += 1;
+      if (mismatchFrames === MISMATCH_RESYNC_FRAMES) {
+        applyWindowSize(surface.scale);
+        attached?.webContents.invalidate?.();
+        if (!warnedMismatch) {
+          warnedMismatch = true;
+          log?.warn?.(
+            `[${label}] layer frame size mismatch (${frame.length} != ${expectedBytes} for ` +
+              `${surface.frameWidth}x${surface.frameHeight}); re-applying window size`,
+          );
+        }
+      }
+      return;
+    }
+    mismatchFrames = 0;
+    warnedMismatch = false;
     if (surface.commit(frame)) return;
     if (surface.isClosed()) {
       // The compositor took the surface away; drop it so the next show remakes it.
@@ -337,9 +369,13 @@ export function createLayerPresentation(options: LayerPresentationOptions) {
           log?.warn?.(`[${label}] layer surface unavailable; using a window instead`);
           return false;
         }
+        syncFromSurface(surface);
         warnedCommit = false;
+        mismatchFrames = 0;
+        warnedMismatch = false;
         setOrigin(currentOutput, geometry ? marginsFor(geometry, currentOutput) : null);
         applyWindowSize(surface.scale);
+        attached?.webContents.invalidate?.();
         if (interactive) surface.setInteractive(true, forwardEvent);
         log?.info?.(
           `[${label}] layer surface up on ${output ?? "compositor choice"} at ${surface.scale}x`,
@@ -371,10 +407,15 @@ export function createLayerPresentation(options: LayerPresentationOptions) {
       if (!surface || surface.isClosed()) return;
       const geometry = resolveGeometry?.();
       if (!geometry) return;
+      const margins = marginsFor(geometry, currentOutput);
       const resized = geometry.width !== width || geometry.height !== height;
       width = geometry.width;
       height = geometry.height;
       zoom = geometry.zoomFactor;
+      // Update margins before resizing so a surface growing taller while
+      // shifting up is not clamped by the compositor against its old margin.
+      surface.setMargin(margins.top, 0, 0, margins.left);
+      setOrigin(currentOutput, margins);
       if (resized && !surface.resize(width, height)) {
         // No buffers at the new size means no frame can land, so drop the
         // surface and let the next show build one that fits.
@@ -382,10 +423,11 @@ export function createLayerPresentation(options: LayerPresentationOptions) {
         dropSurface();
         return;
       }
-      const margins = marginsFor(geometry, currentOutput);
-      surface.setMargin(margins.top, 0, 0, margins.left);
-      setOrigin(currentOutput, margins);
+      syncFromSurface(surface);
+      mismatchFrames = 0;
+      warnedMismatch = false;
       applyWindowSize(surface.scale);
+      attached?.webContents.invalidate?.();
     },
 
     /** Accept clicks, or let them fall through to the game. Sticky across shows,

@@ -20,6 +20,14 @@ let _showAuctions = true;
 let _scanningKey = "overlay.riven.scanning";
 let _bannerKey = "overlay.riven.readFailed";
 let _renderedStats = [];
+let _rightResetTimer = 0;
+
+function clearRightResetTimer() {
+  if (_rightResetTimer) {
+    clearTimeout(_rightResetTimer);
+    _rightResetTimer = 0;
+  }
+}
 
 const t = window.overlayI18n.t;
 function el(id) {
@@ -518,6 +526,7 @@ function renderPanelLabel() {
 }
 
 function onSessionStart(weapon) {
+  clearRightResetTimer();
   _rollCount = 0;
   _currentStatNamesLc = [];
   _currentStats = [];
@@ -563,11 +572,13 @@ function onInitialStats(stats, lowConfidence) {
 }
 
 function onScanning() {
+  clearRightResetTimer();
   showScanning();
   setScanningText("overlay.riven.scanningRoll");
 }
 
 function onRollResult(payload) {
+  clearRightResetTimer();
   const { rollCount, left, right } = payload || {};
 
   _rollCount = Number(rollCount) || _rollCount + 1;
@@ -609,8 +620,10 @@ function onChoiceMade(side) {
   // Preserve a chosen right-side highlight briefly; otherwise clear stale roll
   // data as soon as the game returns to one card.
   if (!_isLeft) {
+    clearRightResetTimer();
     const delay = side === "right" ? 2000 : 0;
-    setTimeout(() => {
+    _rightResetTimer = setTimeout(() => {
+      _rightResetTimer = 0;
       renderStats([]); // shows "Waiting for roll..."
     }, delay);
   }
@@ -631,6 +644,7 @@ function setWeaponWarningVisible(visible) {
 /* Manual rescan after a FITS IN variant switch: fresh values are coming for
    the current card, and the old roll panel's numbers no longer apply. */
 function onRescan() {
+  clearRightResetTimer();
   setWeaponWarningVisible(false);
   if (_isLeft) {
     showScanning();
@@ -642,6 +656,7 @@ function onRescan() {
 }
 
 function onSessionEnd() {
+  clearRightResetTimer();
   hideScanning();
   _currentStatNamesLc = [];
   _currentStats = [];
@@ -816,7 +831,12 @@ function reportRivenContentHeight() {
         const listH = list ? list.getBoundingClientRect().height : child.scrollHeight;
         total += listH + padY;
       } else {
-        total += Math.max(child.getBoundingClientRect().height, child.scrollHeight || 0);
+        const natural = Math.max(child.getBoundingClientRect().height, child.scrollHeight || 0);
+        const maxH = Number.parseFloat(style.maxHeight);
+        const clamped = Number.isFinite(maxH) && maxH > 0 ? Math.min(natural, maxH) : natural;
+        const marginY =
+          (Number.parseFloat(style.marginTop) || 0) + (Number.parseFloat(style.marginBottom) || 0);
+        total += clamped + marginY;
       }
     }
     const height = Math.ceil(total);
@@ -846,6 +866,7 @@ document.addEventListener("DOMContentLoaded", () => {
   window.addEventListener(
     "pagehide",
     () => {
+      clearRightResetTimer();
       rivenResizeObserver.disconnect();
       rivenMutationObserver?.disconnect();
       if (_rivenHeightFrame) cancelAnimationFrame(_rivenHeightFrame);

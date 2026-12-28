@@ -823,12 +823,15 @@ export function onRivenChoiceConfirmed(): void {
 
   rivenSession.onChoiceMade(getRivenWindows(), "unknown");
 
+  const token = _rivenSessionToken;
   if (_rivenInitialScanTimer) clearTimeout(_rivenInitialScanTimer);
   _rivenInitialScanTimer = setTimeout(async () => {
     _rivenInitialScanTimer = null;
+    if (token !== _rivenSessionToken) return;
     rivenScan.resetRivenScanAbort();
     try {
       const stats = await rivenScan.scanChoiceRescan();
+      if (token !== _rivenSessionToken) return;
 
       let chosenSide: "left" | "right" | "unknown" = "unknown";
       if (stats.length > 0 && preChoiceStats.length > 0 && newRollStats.length > 0) {
@@ -856,9 +859,14 @@ export function onRivenChoiceConfirmed(): void {
         rivenSession.onChoiceMade(getRivenWindows(), chosenSide);
         rivenSession.onInitialStats(getRivenWindows(), _rivenInitialStats);
         sendGradedInitialStats();
+      } else {
+        rivenSession.onInitialStats(getRivenWindows(), []);
       }
     } catch (err) {
       log.warn("[RivenScan] choice rescan failed:", String(err));
+      if (token !== _rivenSessionToken) return;
+      rivenSession.onInitialStats(getRivenWindows(), _rivenInitialStats);
+      if (_rivenInitialStats.length > 0) sendGradedInitialStats();
     }
   }, CHOICE_RESCAN_DELAY_MS);
 }

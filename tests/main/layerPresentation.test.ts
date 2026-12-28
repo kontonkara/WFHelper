@@ -29,7 +29,7 @@ beforeEach(() => {
 
 /** Frame size defaults match the 4x1 surface the painting tests attach. */
 function fakeSurface(overrides: Partial<Record<string, unknown>> = {}) {
-  return {
+  const surface = {
     commit: vi.fn(() => true),
     isClosed: vi.fn(() => false),
     destroy: vi.fn(),
@@ -38,10 +38,15 @@ function fakeSurface(overrides: Partial<Record<string, unknown>> = {}) {
     frameHeight: 1,
     setInteractive: vi.fn(),
     setMargin: vi.fn(() => true),
-    resize: vi.fn(() => true),
+    resize: vi.fn((w: number, h: number) => {
+      surface.frameWidth = w * surface.scale;
+      surface.frameHeight = h * surface.scale;
+      return true;
+    }),
     refreshScale: vi.fn(() => false),
     ...overrides,
   };
+  return surface;
 }
 
 type PaintListener = (event: unknown, dirty: unknown, image: { toBitmap: () => Buffer }) => void;
@@ -54,6 +59,7 @@ function fakeWindow() {
       setFrameRate: vi.fn(),
       setZoomFactor: vi.fn(),
       sendInputEvent: vi.fn(),
+      invalidate: vi.fn(),
       on: vi.fn((event: "paint", listener: PaintListener) => {
         handlers[event] = listener;
       }),
@@ -66,7 +72,13 @@ function fakeWindow() {
 
 function build(overrides: Partial<Parameters<typeof createLayerPresentation>[0]> = {}) {
   const surface = fakeSurface();
-  const createSurface = vi.fn(() => surface as never);
+  const createSurface = vi.fn((opts?: { width?: number; height?: number }) => {
+    if (opts?.width && opts?.height) {
+      surface.frameWidth = opts.width * surface.scale;
+      surface.frameHeight = opts.height * surface.scale;
+    }
+    return surface as never;
+  });
   const resolveOutput = vi.fn(async () => "DP-1");
   const presentation = createLayerPresentation({
     label: "test",
@@ -262,6 +274,8 @@ describe("createLayerPresentation", () => {
       // The compositor moved this surface to 2x; the in-flight frame is still 1x.
       surface.refreshScale.mockReturnValueOnce(true);
       surface.scale = 2;
+      surface.frameWidth = 8;
+      surface.frameHeight = 2;
       win.paint(Buffer.alloc(4 * 1 * 4));
 
       expect(surface.commit).not.toHaveBeenCalled();
@@ -431,6 +445,77 @@ describe("createLayerPresentation", () => {
       probe.presentation.applyGeometry();
 
       expect(probe.surface.setMargin).not.toHaveBeenCalled();
+    });
+
+    it("updates margins before resizing so a taller surface shifting up is not clamped", async () => {
+      const probe = withGeometry({ x: 24, y: 240, width: 435, height: 145 });
+      const win = fakeWindow();
+      probe.presentation.attach(win, 435, 145);
+      await probe.presentation.show();
+      probe.surface.setMargin.mockClear();
+      probe.surface.resize.mockClear();
+
+      probe.move({ y: 8, height: 1000 });
+      probe.presentation.applyGeometry();
+
+      const marginOrder = probe.surface.setMargin.mock.invocationCallOrder[0] ?? Infinity;
+      const resizeOrder = probe.surface.resize.mock.invocationCallOrder[0] ?? -1;
+      expect(marginOrder).toBeLessThan(resizeOrder);
+    });
+
+    it("sizes the offscreen window to compositor-granted dimensions when resize is clamped", async () => {
+      const probe = withGeometry({ x: 24, y: 240, width: 435, height: 145 });
+      const win = fakeWindow();
+      probe.presentation.attach(win, 435, 145);
+      await probe.presentation.show();
+      win.setSize.mockClear();
+      probe.surface.resize.mockImplementationOnce(() => {
+        // Compositor clamped the height smaller than requested.
+        probe.surface.frameWidth = 435;
+        probe.surface.frameHeight = 800;
+        return true;
+      });
+
+      probe.move({ height: 1000 });
+      probe.presentation.applyGeometry();
+
+      expect(win.setSize).toHaveBeenCalledWith(435, 800);
+      win.paint(Buffer.alloc(435 * 800 * 4));
+      expect(probe.surface.commit).toHaveBeenCalledTimes(1);
+    });
+
+    it("invalidates webContents on show so a recreated surface repaints a static page", async () => {
+      const probe = withGeometry({ x: 24, y: 240, width: 435, height: 145 });
+      const win = fakeWindow();
+      probe.presentation.attach(win, 435, 145);
+      await probe.presentation.show();
+      expect(win.webContents.invalidate).toHaveBeenCalledTimes(1);
+
+      probe.presentation.hide();
+      win.webContents.invalidate.mockClear();
+      await probe.presentation.show();
+      expect(win.webContents.invalidate).toHaveBeenCalledTimes(1);
+    });
+
+    it("resyncs window size and warns once if frames keep arriving at a mismatched size", async () => {
+      const warn = vi.fn();
+      const surface = fakeSurface({ frameWidth: 4, frameHeight: 1 });
+      const { presentation } = build({
+        createSurface: vi.fn(() => surface as never),
+        log: { warn, info: vi.fn() },
+      });
+      const win = fakeWindow();
+      presentation.attach(win, 4, 1);
+      await presentation.show();
+      win.setSize.mockClear();
+      win.webContents.invalidate.mockClear();
+
+      for (let i = 0; i < 8; i++) win.paint(Buffer.alloc(8 * 2 * 4));
+
+      expect(surface.commit).not.toHaveBeenCalled();
+      expect(win.setSize).toHaveBeenCalledWith(4, 1);
+      expect(win.webContents.invalidate).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(1);
     });
   });
 

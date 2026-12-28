@@ -1260,3 +1260,25 @@ describe("screen copy", () => {
     expect(addon.screencopyCancel).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("surface refreshScale size sync", () => {
+  it("picks up an async compositor sizeOf change and updates frame dimensions", async () => {
+    let reportedSize = { width: 435, height: 145 };
+    useAddon({
+      sizeOf: vi.fn(() => reportedSize),
+    });
+    const create = await freshCreate();
+    const surface = create(surfaceOptions({ width: 435, height: 145 }));
+    expect(surface).not.toBeNull();
+    expect(surface?.frameWidth).toBe(435);
+    expect(surface?.frameHeight).toBe(145);
+
+    expect(surface?.refreshScale()).toBe(false);
+
+    reportedSize = { width: 435, height: 600 };
+    expect(surface?.refreshScale()).toBe(true);
+    expect(surface?.frameWidth).toBe(435);
+    expect(surface?.frameHeight).toBe(600);
+    expect(surface?.refreshScale()).toBe(false);
+  });
+});

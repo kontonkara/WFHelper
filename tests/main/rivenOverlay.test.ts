@@ -1747,3 +1747,38 @@ describe("rollRescanReason", () => {
     expect(rollRescanReason(rolled, [currentCard])).toBeNull();
   });
 });
+
+describe("riven overlay height and spinner guards", () => {
+  const rivenRendererSource = fs.readFileSync(
+    path.join(process.cwd(), "renderer/riven-overlay.js"),
+    "utf8",
+  );
+
+  it("clamps scrollable capped sections to CSS max-height when reporting height", () => {
+    const fn =
+      rivenRendererSource.match(/function reportRivenContentHeight\(\) \{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(fn).toContain("style.maxHeight");
+    expect(fn).toContain("Math.min(natural, maxH)");
+  });
+
+  it("cancels a pending right-panel clear timer when a new roll starts", () => {
+    const scanningFn =
+      rivenRendererSource.match(/function onScanning\(\) \{[\s\S]*?\n\}/)?.[0] ?? "";
+    const choiceFn =
+      rivenRendererSource.match(/function onChoiceMade\(side\) \{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(scanningFn).toContain("clearRightResetTimer()");
+    expect(choiceFn).toContain("clearRightResetTimer()");
+  });
+
+  it("always clears the left scanning spinner if choice rescan fails or yields no stats", () => {
+    const choiceConfirm =
+      rivenOverlayIpcSource.match(
+        /export function onRivenChoiceConfirmed\(\): void \{[\s\S]*?\n\}/,
+      )?.[0] ?? "";
+    expect(choiceConfirm).toContain("const token = _rivenSessionToken;");
+    expect(choiceConfirm).toMatch(/catch \(err\)[\s\S]*?rivenSession\.onInitialStats\(/);
+    expect(choiceConfirm).toMatch(
+      /else \{\s*rivenSession\.onInitialStats\(getRivenWindows\(\), \[\]\)/,
+    );
+  });
+});

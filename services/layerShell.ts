@@ -337,18 +337,41 @@ function makeSurface(
     },
     refreshScale(): boolean {
       if (destroyed) return false;
-      let reported: number | undefined;
+      let changed = false;
       try {
-        reported = addon.scaleOf?.(handle);
+        const reported = addon.scaleOf?.(handle);
+        if (
+          typeof reported === "number" &&
+          Number.isInteger(reported) &&
+          reported > 0 &&
+          reported !== surface.scale
+        ) {
+          surface.scale = reported;
+          changed = true;
+        }
       } catch {
-        return false;
+        // leave current scale untouched
       }
-      if (typeof reported !== "number" || !Number.isInteger(reported) || reported <= 0)
-        return false;
-      if (reported === surface.scale) return false;
-      surface.scale = reported;
-      surface.frameWidth = logicalWidth * reported;
-      surface.frameHeight = logicalHeight * reported;
+      try {
+        const reportedSize = addon.sizeOf?.(handle);
+        if (
+          reportedSize &&
+          Number.isInteger(reportedSize.width) &&
+          Number.isInteger(reportedSize.height) &&
+          reportedSize.width > 0 &&
+          reportedSize.height > 0 &&
+          (reportedSize.width !== logicalWidth || reportedSize.height !== logicalHeight)
+        ) {
+          logicalWidth = reportedSize.width;
+          logicalHeight = reportedSize.height;
+          changed = true;
+        }
+      } catch {
+        // leave current logical size untouched
+      }
+      if (!changed) return false;
+      surface.frameWidth = logicalWidth * surface.scale;
+      surface.frameHeight = logicalHeight * surface.scale;
       return true;
     },
     setMargin(top: number, right: number, bottom: number, left: number): boolean {
